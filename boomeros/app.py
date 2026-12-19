@@ -11,7 +11,7 @@ def main():
 	updater = Updater(settings)
 
 	clear()
-	print(f"BoomerOS V{settings.version}")
+	print(f"BoomerOS V{settings.version} (BETA)")
 	print("This project is so small, it could fit into a floppy disk!")
 	print("Type 'help' for a list of commands")
 
