@@ -36,14 +36,17 @@ def show_about(version):
 	print("Type 'back' to return")
 
 
-def submenu(label, screen, on_end):
+def submenu(label, screen, on_end, on_back=None):
 	screen()
 
 	while True:
 		cmd = prompt(f"{label}> ")
 
 		if cmd == "back":
-			clear()
+			if on_back:
+				on_back()
+			else:
+				clear()
 			return
 
 		elif cmd == "help":
