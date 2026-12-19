@@ -48,15 +48,22 @@ class Updater:
 		self.settings = settings
 		self.project_dir = Path(project_dir).resolve()
 
-	def download_archive(self):
+	def build_headers(self, with_token=True):
+		headers = {
+			"User-Agent": self.settings.user_agent,
+			"Accept": "application/vnd.github+json",
+			"X-GitHub-Api-Version": "2022-11-28",
+		}
+
+		if with_token and self.settings.github_token:
+			headers["Authorization"] = f"Bearer {self.settings.github_token}"
+
+		return headers
+
+	def _download(self, with_token):
 		request = urllib.request.Request(
 			self.settings.update_api_url,
-			headers={
-				"User-Agent": self.settings.user_agent,
-				"Authorization": f"Bearer {self.settings.github_token}",
-				"Accept": "application/vnd.github+json",
-				"X-GitHub-Api-Version": "2022-11-28",
-			}
+			headers=self.build_headers(with_token)
 		)
 
 		with urllib.request.urlopen(request, timeout=30) as response:
@@ -73,6 +80,17 @@ class Updater:
 			raise ValueError("Downloaded archive is empty.")
 
 		return data
+
+	def download_archive(self):
+		if self.settings.github_token:
+			try:
+				return self._download(with_token=True)
+			except urllib.error.HTTPError as error:
+				# A bad or expired token should not block updates from a public repo.
+				if error.code not in (401, 403):
+					raise
+
+		return self._download(with_token=False)
 
 	def extract_archive(self, data):
 		files = {}
@@ -176,11 +194,6 @@ class Updater:
 			time.sleep(3)
 			return
 
-		if not self.settings.github_token:
-			print("Update failed: GITHUB_TOKEN is not set.")
-			time.sleep(3)
-			return
-
 		restart_needed = False
 
 		try:
@@ -199,6 +212,12 @@ class Updater:
 
 		except urllib.error.HTTPError as error:
 			print("GitHub download failed:", error.code, error.reason)
+
+			if error.code in (403, 429):
+				print("GitHub API rate limit may be reached. Try again later or set GITHUB_TOKEN in .env.")
+			elif error.code == 404 and not self.settings.github_token:
+				print("The repository may be private. Set GITHUB_TOKEN in .env to update from a private repo.")
+
 			time.sleep(3)
 
 		except (OSError, http.client.HTTPException, zipfile.BadZipFile, SyntaxError, ValueError) as error:
