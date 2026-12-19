@@ -1,0 +1,12 @@
+# Secrets
+.env
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+
+# BoomerOS update backups and temp files
+*.bak
+*.tmp
+.backup/
