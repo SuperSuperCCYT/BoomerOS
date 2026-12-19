@@ -59,7 +59,7 @@ def load_settings():
 	load_env_file()
 
 	return Settings(
-		version=VERSION,
+		version=os.environ.get("BOOMEROS_VERSION", VERSION),
 		github_owner=os.environ.get("GITHUB_OWNER", "SuperSuperCCYT"),
 		github_repo=os.environ.get("GITHUB_REPO", "BoomerOS"),
 		github_branch=os.environ.get("GITHUB_BRANCH", "main"),
