@@ -25,7 +25,7 @@ def main():
 			submenu("Help", show_help, shutdown)
 
 		elif cmd == "about":
-			submenu("About", lambda: shov_about(settings.version), shutdown)
+			submenu("About", lambda: show_about(settings.version), shutdown)
 
 		elif cmd == "update":
 			updater.run()
