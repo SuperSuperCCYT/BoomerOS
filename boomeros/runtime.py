@@ -1,10 +1,7 @@
 import os
 import subprocess
 import sys
-import time
 from pathlib import Path
-
-from .ui import clear
 
 
 def restart():
@@ -30,11 +27,3 @@ def restart():
 		return False
 
 	return True
-
-
-def shutdown():
-	print("Ending...")
-	time.sleep(2)
-	clear()
-	print("BoomerOS stopped")
-	sys.exit(0)

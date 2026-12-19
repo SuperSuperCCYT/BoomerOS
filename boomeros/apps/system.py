@@ -1,0 +1,103 @@
+import time
+
+from ..terminal import ACCENT, DARK, DIM, MUTED, PANEL, PURPLE, TEXT, YELLOW
+from . import App, fit
+
+
+def format_uptime(seconds):
+	seconds = int(max(0, seconds))
+	hours, rem = divmod(seconds, 3600)
+	minutes, secs = divmod(rem, 60)
+	return f"{hours:02d}:{minutes:02d}:{secs:02d}"
+
+
+class SystemApp(App):
+	app_id = "system"
+	title = "System"
+	description = "About this computer and settings"
+	default_size = (58, 20)
+	min_size = (38, 12)
+	icon = ["╭─╮", "│i│", "╰─╯"]
+	color = PURPLE
+
+	def __init__(self, desktop):
+		super().__init__(desktop)
+		self.message = "System is ready."
+
+	def handle_key(self, key):
+		if key.name == "char" and key.char.lower() == "u":
+			self.message = "Checking for updates..."
+			error = self.desktop.run_updater()
+			self.message = f"Update error: {error}" if error else "Update check finished."
+		elif key.name == "char" and key.char.lower() == "r":
+			self.desktop.request_restart()
+		elif key.name == "char" and key.char.lower() == "l":
+			self.desktop.request_logout()
+		return None
+
+	def render(self, canvas, x, y, w, h, active):
+		if w < 20 or h < 6:
+			return
+		canvas.fill(x, y, w, h, " ", bg=DARK)
+		# Header band
+		header_h = 2 if h >= 8 else 1
+		canvas.fill(x, y, w, header_h, " ", bg=PANEL)
+		version = self.desktop.settings.version
+		canvas.text(x + 2, y, fit(f"BoomerOS {version}", w - 4), fg=ACCENT, bg=PANEL, bold=True)
+		if header_h >= 2:
+			canvas.text(x + 2, y + 1, fit("Small enough to fit on a floppy disk!", w - 4), fg=MUTED, bg=PANEL)
+
+		row = y + header_h + 1
+		bottom = y + h - 2
+		uptime = format_uptime(time.monotonic() - self.desktop.start_time)
+		open_count = sum(1 for win in self.desktop.windows if not win.minimized)
+		info = [
+			("Version", version),
+			("Edition", "Desktop Edition"),
+			("Creator", "FishFeel Studios/SuperSuperCCYT"),
+			("User", "guest"),
+			("Uptime", uptime),
+			("Display", f"{self.desktop.width} x {self.desktop.height} characters"),
+			("Windows", str(open_count)),
+			("Storage", f"{len(self.desktop.vfs.files)} files on BoomerOS Drive"),
+		]
+		label_w = 10
+		for label, value in info:
+			if row >= bottom:
+				break
+			canvas.text(x + 2, row, f"{label:<{label_w}}", fg=MUTED, bg=DARK)
+			canvas.text(x + 2 + label_w, row, fit(value, w - label_w - 4), fg=TEXT, bg=DARK, bold=label == "Version")
+			row += 1
+
+		if row < bottom:
+			row += 1
+		if row < bottom:
+			canvas.text(x + 2, row, "Keyboard shortcuts", fg=ACCENT, bg=DARK, bold=True)
+			row += 1
+		shortcuts = [
+			"F1  Start menu       F6  Switch windows",
+			"F2  Maximize         F3  Minimize window",
+			"F4  Close window     Ctrl+Q  Shut down",
+		]
+		for line in shortcuts:
+			if row >= bottom:
+				break
+			canvas.text(x + 2, row, fit(line, w - 4), fg=MUTED, bg=DARK)
+			row += 1
+
+		# Footer buttons and status
+		footer_y = y + h - 2
+		canvas.fill(x, footer_y, w, 2, " ", bg=PANEL)
+		buttons = [
+			(" u ", "Check updates", ACCENT),
+			(" r ", "Restart", YELLOW),
+			(" l ", "Lock screen", PURPLE),
+		]
+		bx = x + 2
+		for badge, label, color in buttons:
+			if bx + len(badge) + 1 + len(label) >= x + w - 1:
+				break
+			canvas.text(bx, footer_y, badge, fg=DARK, bg=color, bold=True)
+			canvas.text(bx + len(badge) + 1, footer_y, label, fg=TEXT, bg=PANEL)
+			bx += len(badge) + len(label) + 4
+		canvas.text(x + 2, footer_y + 1, fit(self.message, w - 4), fg=DIM, bg=PANEL)

@@ -47,7 +47,7 @@ class Settings:
 	github_repo: str
 	github_branch: str
 	github_token: str
-	user_agent: str = "BoomerOS-Updater/1.0"
+	user_agent: str = f"BoomerOS-Updater/{VERSION}"
 	max_update_size: int = 5_000_000
 
 	@property
