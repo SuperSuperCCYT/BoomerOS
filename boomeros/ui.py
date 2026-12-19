@@ -31,7 +31,7 @@ def show_help():
 def show_about(version):
 	clear()
 	print("=== About BoomerOS ===")
-	print(f"Version: {version} (BETA)")
+	print(f"Version: {version} (BETA) ")
 	print("Creator: FishFeel Studios/SuperSuperCCYT")
 	print("Type 'back' to return")
 
