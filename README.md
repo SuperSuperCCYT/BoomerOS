@@ -1,5 +1,7 @@
 # BoomerOS 2.0
 
+Run app.py to use it
+
 A tiny fake operating system that runs entirely inside your terminal. BoomerOS 2.0 turns the old text menu into a full-screen desktop with a wallpaper, icons, overlapping windows, a taskbar and a Start menu - all drawn with plain Python and ANSI colors (no GUI toolkit).
 
 ## Run
