@@ -22,7 +22,15 @@ DEFAULT_FILES = {
 		"- Press F3 to minimize the active window.\n"
 		"- Press F4 or Ctrl+W to close the active window.\n"
 		"- Press F2 to maximize or restore the active window.\n\n"
-		"Try the Bit AI app to chat with an AI assistant over the internet.\n"
+		"Try the Bit AI app to chat with an AI assistant over the internet.\n\n"
+		"App Store:\n"
+		"- Browse and download apps that anyone published, and rate them 1-5 stars.\n"
+		"- Open App Maker to write your own app in Python, BoomerScript,\n"
+		"  JavaScript, Lua or Ruby and publish it to the App Store.\n"
+		"- After your first publish, App Editor appears so you can edit the\n"
+		"  code of apps you made yourself. Edits stay a local draft until you\n"
+		"  press Update to send the new version to the App Store.\n"
+		"- You can only edit apps you made yourself.\n\n"
 		"Have fun exploring!"
 	),
 	"/Documents/Todo.txt": (

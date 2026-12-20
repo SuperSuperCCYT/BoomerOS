@@ -91,6 +91,10 @@ from .terminal_app import TerminalApp  # noqa: E402
 from .minesweeper import MinesweeperApp  # noqa: E402
 from .system import SystemApp        # noqa: E402
 from .bit_ai import BitAiApp         # noqa: E402
+from .app_store import AppStoreApp   # noqa: E402
+from .app_maker import AppMakerApp   # noqa: E402
+from .app_editor import AppEditorApp  # noqa: E402
+from .user_app import UserApp, make_user_app_class  # noqa: E402
 
 APPS = [
 	FilesApp,
@@ -100,6 +104,33 @@ APPS = [
 	MinesweeperApp,
 	SystemApp,
 	BitAiApp,
+	AppStoreApp,
+	AppMakerApp,
 ]
 
 APPS_BY_ID = {cls.app_id: cls for cls in APPS}
+
+ALIASES = {
+	"store": "app_store",
+	"maker": "app_maker",
+	"editor": "app_editor",
+	"code_editor": "app_editor",
+}
+
+
+def apps_for_desktop(base_apps, store):
+	"""Combine the base app list with installed store apps and unlocked apps."""
+	apps = list(base_apps)
+	known = {cls.app_id.lower() for cls in apps}
+	if store is not None:
+		for entry in store.installed_entries():
+			app_id = str(entry.get("id") or "")
+			if not app_id or app_id.lower() in known:
+				continue
+			cls = make_user_app_class(entry)
+			apps.append(cls)
+			known.add(app_id.lower())
+		if getattr(store, "has_published", False) and "app_editor" not in known:
+			apps.append(AppEditorApp)
+			known.add("app_editor")
+	return apps

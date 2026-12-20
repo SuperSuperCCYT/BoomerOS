@@ -1,6 +1,7 @@
 import time
 
-from .apps import APPS
+from .apps import ALIASES, APPS, apps_for_desktop
+from .appstore import StoreClient
 from .desktop_art import draw_boot_screen, draw_lock_screen, draw_wallpaper
 from .terminal import (
 	ACCENT, BLACK, DARK, DIM, GREEN, MUTED, PANEL_HI, PURPLE, RED, TEXT, WHITE,
@@ -24,6 +25,8 @@ ICON_CELL_W = 13
 ICON_CELL_H = 5
 ICON_START_X = 2
 ICON_START_Y = 2
+MENU_W = 30
+MENU_MAX_H = 16
 START_LABEL = " ◆ Start "
 DOUBLE_CLICK_TIME = 0.45
 
@@ -71,14 +74,13 @@ class Window:
 
 
 class Desktop:
-	def __init__(self, settings, terminal=None, vfs=None, registry=None, size=None):
+	def __init__(self, settings, terminal=None, vfs=None, registry=None, size=None, store=None, store_state_path=None):
 		self.settings = settings
 		self.terminal = terminal or Terminal()
-		self.registry = list(registry or APPS)
+		self.store = store if store is not None else StoreClient(settings, state_path=store_state_path)
+		self._base_registry = list(registry or APPS)
+		self.registry = []
 		self.apps_by_id = {}
-		for cls in self.registry:
-			self.apps_by_id[cls.app_id.lower()] = cls
-			self.apps_by_id[cls.app_id.lower().replace("-", "_")] = cls
 		self.vfs = vfs if vfs is not None else VFS(default_storage())
 		self.updater = Updater(settings)
 		self._size_override = size
@@ -86,8 +88,10 @@ class Desktop:
 		self.windows = []
 		self.active = None
 		self.selected_icon = 0
+		self.icon_scroll = 0
 		self.menu_open = False
 		self.menu_index = 0
+		self.menu_scroll = 0
 		self.locked = False
 		self.running = True
 		self.exit_action = "shutdown"
@@ -98,6 +102,23 @@ class Desktop:
 		self._last_title_click = None
 		self._wallpaper_key = None
 		self._wallpaper_rows = None
+		self.menu_items = []
+		self.menu_app_count = 0
+		self._notifying_registry = False
+		self.refresh_registry()
+
+	def refresh_registry(self):
+		"""Rebuild the app list from the base apps, installed apps and unlocks."""
+		self.registry = apps_for_desktop(self._base_registry, self.store)
+		self.apps_by_id = {}
+		for cls in self.registry:
+			key = cls.app_id.lower()
+			self.apps_by_id[key] = cls
+			self.apps_by_id[key.replace("-", "_")] = cls
+		for alias, target in ALIASES.items():
+			cls = self.apps_by_id.get(target.lower())
+			if cls is not None:
+				self.apps_by_id[alias] = cls
 		self.menu_items = [
 			("app", cls.app_id, cls.title, cls.color or ACCENT) for cls in self.registry
 		] + [
@@ -106,6 +127,87 @@ class Desktop:
 			("shutdown", "shutdown", "Shut Down", RED),
 		]
 		self.menu_app_count = len(self.registry)
+		if self.registry:
+			self.selected_icon = max(0, min(self.selected_icon, len(self.registry) - 1))
+		else:
+			self.selected_icon = 0
+		self.icon_scroll = max(0, min(self.icon_scroll, self._icon_max_scroll()))
+		self._ensure_icon_visible()
+		self.menu_index = max(0, min(self.menu_index, len(self.menu_items) - 1))
+		self.menu_scroll = max(0, min(self.menu_scroll, self._menu_max_scroll()))
+		self._ensure_menu_visible()
+		self._notify_registry_refresh()
+
+	def _notify_registry_refresh(self):
+		"""Tell open apps (like the App Store) that the app list changed."""
+		if getattr(self, "_notifying_registry", False):
+			return
+		self._notifying_registry = True
+		try:
+			for win in list(getattr(self, "windows", [])):
+				callback = getattr(win.app, "on_registry_refresh", None)
+				if callable(callback):
+					try:
+						callback()
+					except Exception:
+						pass
+		finally:
+			self._notifying_registry = False
+
+	# ---------- scrolling helpers ----------
+
+	def _icon_visible_rows(self):
+		# Icon label sits at cell_y + 3; keep it above the desktop hint row (height - 2).
+		return max(1, (self.height - 8) // 5 + 1)
+
+	def _icon_max_scroll(self):
+		rows = (len(self.registry) + ICON_COLS - 1) // ICON_COLS
+		return max(0, rows - self._icon_visible_rows())
+
+	def _ensure_icon_visible(self):
+		self.icon_scroll = max(0, min(self.icon_scroll, self._icon_max_scroll()))
+		if not self.registry:
+			self.icon_scroll = 0
+			return
+		row = self.selected_icon // ICON_COLS
+		visible = self._icon_visible_rows()
+		if row < self.icon_scroll:
+			self.icon_scroll = row
+		elif row >= self.icon_scroll + visible:
+			self.icon_scroll = row - visible + 1
+		self.icon_scroll = max(0, min(self.icon_scroll, self._icon_max_scroll()))
+
+	def _menu_display_rows(self):
+		rows = []
+		for i in range(len(self.menu_items)):
+			if i == self.menu_app_count:
+				rows.append(None)
+			rows.append(i)
+		return rows
+
+	def _menu_visible_rows(self):
+		_, _, _, menu_h = self._start_menu_rect()
+		return max(1, menu_h - 5)
+
+	def _menu_max_scroll(self):
+		return max(0, len(self._menu_display_rows()) - self._menu_visible_rows())
+
+	def _ensure_menu_visible(self):
+		rows = self._menu_display_rows()
+		max_scroll = max(0, len(rows) - self._menu_visible_rows())
+		self.menu_scroll = max(0, min(self.menu_scroll, max_scroll))
+		if not rows:
+			return
+		try:
+			pos = rows.index(self.menu_index)
+		except ValueError:
+			return
+		capacity = self._menu_visible_rows()
+		if pos < self.menu_scroll:
+			self.menu_scroll = pos
+		elif pos >= self.menu_scroll + capacity:
+			self.menu_scroll = pos - capacity + 1
+		self.menu_scroll = max(0, min(self.menu_scroll, max_scroll))
 
 	# ---------- window management ----------
 
@@ -301,6 +403,7 @@ class Desktop:
 		if key.name == "f1":
 			self.menu_open = True
 			self.menu_index = 0
+			self.menu_scroll = 0
 			return
 		if key.name == "ctrl+q":
 			self.request_shutdown()
@@ -346,6 +449,7 @@ class Desktop:
 			if index >= count:
 				index = count - 1
 			self.selected_icon = index
+			self._ensure_icon_visible()
 		elif key.name == "enter":
 			if self.selected_icon < count:
 				self.open_app(self.registry[self.selected_icon].app_id)
@@ -376,6 +480,7 @@ class Desktop:
 			self.menu_index = count - 1
 		elif key.name == "enter":
 			self._activate_menu_item(self.menu_index)
+		self._ensure_menu_visible()
 
 	# ---------- mouse input ----------
 
@@ -400,23 +505,21 @@ class Desktop:
 		return buttons, tray_x
 
 	def _start_menu_rect(self):
-		menu_w = 30
-		menu_h = len(self.menu_items) + 6
+		menu_h = min(len(self.menu_items) + 6, MENU_MAX_H, max(8, self.height - 2))
 		x = 1
 		y = max(1, self.height - 1 - menu_h)
-		return x, y, menu_w, menu_h
+		return x, y, MENU_W, menu_h
 
 	def _menu_item_at(self, mx, my):
 		x, y, menu_w, menu_h = self._start_menu_rect()
 		if not (x <= mx < x + menu_w and y <= my < y + menu_h):
 			return None
-		row = y + 3
-		for i in range(len(self.menu_items)):
-			if i == self.menu_app_count:
-				row += 1
-			if my == row:
-				return i
-			row += 1
+		rows = self._menu_display_rows()
+		visible = self._menu_visible_rows()
+		self.menu_scroll = max(0, min(self.menu_scroll, self._menu_max_scroll()))
+		for offset, item in enumerate(rows[self.menu_scroll:self.menu_scroll + visible]):
+			if my == y + 3 + offset:
+				return item
 		return None
 
 	def _icon_cell(self, index):
@@ -424,9 +527,16 @@ class Desktop:
 		row = index // ICON_COLS
 		return ICON_START_X + col * ICON_CELL_W, ICON_START_Y + row * ICON_CELL_H
 
+	def _icon_draw_cell(self, index):
+		col = index % ICON_COLS
+		row = index // ICON_COLS - self.icon_scroll
+		return ICON_START_X + col * ICON_CELL_W, ICON_START_Y + row * ICON_CELL_H
+
 	def _icon_at(self, mx, my):
-		for index in range(len(self.registry)):
-			cx, cy = self._icon_cell(index)
+		first = self.icon_scroll * ICON_COLS
+		last = min(len(self.registry), first + self._icon_visible_rows() * ICON_COLS)
+		for index in range(first, last):
+			cx, cy = self._icon_draw_cell(index)
 			if cx <= mx < cx + ICON_CELL_W and cy <= my <= cy + 3:
 				return index
 		return None
@@ -580,6 +690,7 @@ class Desktop:
 			if in_rect(mx, my, self._taskbar_start_rect()):
 				self.menu_open = True
 				self.menu_index = 0
+				self.menu_scroll = 0
 				return True
 			buttons, _ = self._taskbar_layout()
 			for win, bx, bw in buttons:
@@ -672,8 +783,11 @@ class Desktop:
 				canvas.text(max(0, (w - len(text)) // 2), y, text, fg=fg, bg=rgb(7, 11, 24), bold=bold)
 
 	def _draw_icons(self, canvas):
-		for index, cls in enumerate(self.registry):
-			cell_x, cell_y = self._icon_cell(index)
+		first = self.icon_scroll * ICON_COLS
+		last = min(len(self.registry), first + self._icon_visible_rows() * ICON_COLS)
+		for index in range(first, last):
+			cls = self.registry[index]
+			cell_x, cell_y = self._icon_draw_cell(index)
 			selected = index == self.selected_icon and self.active is None
 			color = cls.color or ACCENT
 			tile_bg = color if selected else mix(color, DARK, 0.55)
@@ -694,6 +808,12 @@ class Desktop:
 				canvas.text(label_x, label_y, label[: ICON_CELL_W - 2], fg=BLACK, bg=ACCENT, bold=True)
 			else:
 				canvas.text(label_x, label_y, label[: ICON_CELL_W - 1], fg=WHITE, bold=True)
+		if self._icon_max_scroll() > 0:
+			arrow_x = min(self.width - 2, ICON_START_X + ICON_COLS * ICON_CELL_W - 1)
+			if self.icon_scroll > 0:
+				canvas.text(arrow_x, 1, "▲", fg=ACCENT, bold=True)
+			if self.icon_scroll < self._icon_max_scroll():
+				canvas.text(arrow_x, max(1, self.height - 4), "▼", fg=ACCENT, bold=True)
 
 	def _draw_desktop_hint(self, canvas):
 		hint = " F1 Start  ·  Click/double-click icons  ·  F6 Windows  ·  Ctrl+Q Quit "
@@ -751,7 +871,7 @@ class Desktop:
 
 	def _draw_start_menu(self, canvas):
 		items = self.menu_items
-		menu_w = 30
+		menu_w = MENU_W
 		inner_w = menu_w - 2
 		x, y, _, menu_h = self._start_menu_rect()
 		if x + menu_w > canvas.w or y < 1:
@@ -777,12 +897,17 @@ class Desktop:
 		# divider
 		divider = mix(MENU_BG, WHITE, 0.18)
 		canvas.fill(x + 1, y + 2, inner_w, 1, "─", fg=divider, bg=MENU_BG)
+		self.menu_scroll = max(0, min(self.menu_scroll, self._menu_max_scroll()))
+		rows = self._menu_display_rows()
+		visible = self._menu_visible_rows()
 		row = y + 3
-		for i, (kind, value, label, color) in enumerate(items):
-			if i == self.menu_app_count:
+		for item in rows[self.menu_scroll:self.menu_scroll + visible]:
+			if item is None:
 				canvas.fill(x + 1, row, inner_w, 1, "─", fg=divider, bg=MENU_BG)
 				row += 1
-			selected = i == self.menu_index
+				continue
+			kind, value, label, color = items[item]
+			selected = item == self.menu_index
 			bg = ACCENT if selected else MENU_BG
 			fg = BLACK if selected else TEXT
 			if selected:
@@ -796,7 +921,13 @@ class Desktop:
 		# footer
 		footer_y = y + menu_h - 2
 		canvas.fill(x + 1, footer_y, inner_w, 1, " ", bg=MENU_BG)
-		canvas.text(x + 2, footer_y, fit_pad("Up/Down/Click  Enter  Esc", inner_w - 2, "center"), fg=MUTED, bg=MENU_BG)
+		if self._menu_max_scroll() > 0:
+			up = "▲" if self.menu_scroll > 0 else " "
+			down = "▼" if self.menu_scroll < self._menu_max_scroll() else " "
+			footer = f"{up}{down} Up/Down  Enter  Esc"
+		else:
+			footer = "Up/Down/Click  Enter  Esc"
+		canvas.text(x + 2, footer_y, fit_pad(footer, inner_w - 2, "center"), fg=MUTED, bg=MENU_BG)
 
 	def _draw_window(self, canvas, win, active):
 		x, y, w, h = win.x, win.y, win.w, win.h
