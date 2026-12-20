@@ -35,7 +35,7 @@
       "code": "name = input(\"What's your name? \")\nprint(\"Hello, \" + name + \"!\")\nprint(\"Welcome to BoomerOS!\")",
       "created_at": "2026-12-20T02:45:49Z",
       "description": "Classic greeting app - say hello and try the App Store.",
-      "downloads": 0,
+      "downloads": 1,
       "id": "app-5ad551f8",
       "language": "python",
       "name": "Hello BoomerOS",
