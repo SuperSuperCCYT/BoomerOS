@@ -55,12 +55,16 @@
       "language": "python",
       "name": "BoomerOS (Legacy)",
       "owner_hash": "8dd5d8637861051b363b0cbe1849357941cde47cf5476dfd64bf9c9293aa9925",
-      "rating_count": 0,
-      "rating_sum": 0,
+      "rating_count": 1,
+      "rating_sum": 5,
       "updated_at": "2026-12-20T05:21:04Z",
       "version": 1
     }
   },
-  "ratings": {},
+  "ratings": {
+    "app-fce53c5e": {
+      "8dd5d8637861051b363b0cbe1849357941cde47cf5476dfd64bf9c9293aa9925": 5
+    }
+  },
   "schema": 1
 }
