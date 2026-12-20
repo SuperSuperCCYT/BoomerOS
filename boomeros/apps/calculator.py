@@ -191,6 +191,36 @@ class CalculatorApp(App):
 			self.reset()
 		return None
 
+	def press_key_label(self, label):
+		if label == "C":
+			self.reset()
+		elif label == "+/-":
+			self._negate()
+		elif label == "%":
+			self._percent()
+		elif label in ("÷", "×", "-", "+"):
+			self._operator(label)
+		elif label == "=":
+			self._equals()
+		elif label == "Bksp":
+			self._backspace()
+		elif label == ".":
+			self._dot()
+		elif label and label.isdigit():
+			self._digit(label)
+
+	def handle_mouse(self, mouse, x, y, w, h):
+		if mouse.kind != "press" or mouse.button != "left":
+			return None
+		hit = getattr(self, "_hit", None)
+		if not hit:
+			return None
+		for label, (bx, by, bw, bh) in hit.items():
+			if bx <= x < bx + bw and by <= y < by + bh:
+				self.press_key_label(label)
+				return True
+		return False
+
 	def render(self, canvas, x, y, w, h, active):
 		if w < 12 or h < 6:
 			return
@@ -224,10 +254,12 @@ class CalculatorApp(App):
 		used_w = 4 * cell_w + 3 * gap
 		left = x + max(0, (w - used_w) // 2)
 
+		hit = {}
 		for r, row in enumerate(KEYS):
 			for c, label in enumerate(row):
 				bx = left + c * (cell_w + gap)
 				by = grid_top + r * (cell_h + gap)
+				hit[label] = (bx - x, by - y, cell_w, cell_h)
 				is_eq = label == "="
 				is_op = label in ("÷", "×", "-", "+")
 				is_clear = label == "C"
@@ -247,3 +279,4 @@ class CalculatorApp(App):
 				off = max(0, (cell_w - len(text)) // 2)
 				ty = by + (cell_h - 1) // 2
 				canvas.text(bx + off, ty, text, fg=fg, bg=bg, bold=True)
+		self._hit = hit

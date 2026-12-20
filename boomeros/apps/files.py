@@ -1,3 +1,5 @@
+import time
+
 from ..terminal import ACCENT, BLACK, BLUE, DARK, DIM, MUTED, PANEL, PANEL_HI, TEXT
 from . import App, fit
 
@@ -46,7 +48,52 @@ class FilesApp(App):
 			return "Home"
 		return "Home > " + " > ".join(part for part in self.cwd.split("/") if part)
 
+	def _activate_entry(self, index):
+		entries = self._entries
+		if not entries or not (0 <= index < len(entries)):
+			return
+		self.selected = index
+		name, is_dir, full = entries[index]
+		if is_dir:
+			self.cwd = full
+			self.selected = 0
+			self.scroll = 0
+			self.refresh()
+		else:
+			self.message = ""
+			self.desktop.open_document(full)
+
+	def handle_mouse(self, mouse, x, y, w, h):
+		if self.new_name is not None:
+			return False
+		footer_h = 2 if h >= 6 else 1
+		list_h = max(0, h - 1 - footer_h)
+		if mouse.kind == "wheel":
+			if not self._entries:
+				return False
+			delta = -3 if mouse.button == "up" else (3 if mouse.button == "down" else 0)
+			if not delta:
+				return False
+			self.selected = max(0, min(len(self._entries) - 1, self.selected + delta))
+			self._last_click = None
+			return True
+		if mouse.kind == "press" and mouse.button == "left":
+			if 0 <= x < w and 1 <= y < 1 + list_h:
+				index = self.scroll + (y - 1)
+				if index < len(self._entries):
+					now = time.monotonic()
+					last = getattr(self, "_last_click", None)
+					self.selected = index
+					if last is not None and last[0] == index and now - last[1] <= 0.45:
+						self._last_click = None
+						self._activate_entry(index)
+					else:
+						self._last_click = (index, now)
+					return True
+		return False
+
 	def handle_key(self, key):
+		self._last_click = None
 		if self.new_name is not None:
 			return self._handle_new_name(key)
 
@@ -76,15 +123,7 @@ class FilesApp(App):
 				self.refresh(keep=old)
 		elif key.name == "enter":
 			if entries:
-				name, is_dir, full = entries[self.selected]
-				if is_dir:
-					self.cwd = full
-					self.selected = 0
-					self.scroll = 0
-					self.refresh()
-				else:
-					self.message = ""
-					self.desktop.open_document(full)
+				self._activate_entry(self.selected)
 		elif key.name == "char" and key.char.lower() == "n":
 			self.new_name = ""
 			self.message = ""
@@ -167,5 +206,5 @@ class FilesApp(App):
 			info = self.message or f"{len(entries)} item(s)"
 			canvas.text(x + 1, footer_y, fit(info, w - 2), fg=MUTED, bg=PANEL)
 			if footer_h > 1:
-				hint = "Enter Open  Bksp Up  n New note  r Refresh"
+				hint = "Enter/2x Click Open  Bksp Up  n New  r Refresh"
 				canvas.text(x + 1, footer_y + 1, fit(hint, w - 2), fg=DIM, bg=PANEL)

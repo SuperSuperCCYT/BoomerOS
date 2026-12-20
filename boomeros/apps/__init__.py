@@ -79,6 +79,9 @@ class App:
 	def handle_key(self, key):
 		return None
 
+	def handle_mouse(self, mouse, x, y, w, h):
+		return False
+
 
 # Imported last so submodules can import App/wrap_text/fit from this package.
 from .files import FilesApp          # noqa: E402
@@ -87,6 +90,7 @@ from .calculator import CalculatorApp  # noqa: E402
 from .terminal_app import TerminalApp  # noqa: E402
 from .minesweeper import MinesweeperApp  # noqa: E402
 from .system import SystemApp        # noqa: E402
+from .bit_ai import BitAiApp         # noqa: E402
 
 APPS = [
 	FilesApp,
@@ -95,6 +99,7 @@ APPS = [
 	TerminalApp,
 	MinesweeperApp,
 	SystemApp,
+	BitAiApp,
 ]
 
 APPS_BY_ID = {cls.app_id: cls for cls in APPS}

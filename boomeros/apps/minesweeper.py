@@ -100,6 +100,48 @@ class MinesweeperApp(App):
 		else:
 			self.flags.add((r, c))
 
+	def _board_geometry(self, w, h):
+		cell_w = 2
+		board_w = SIZE * cell_w
+		available_h = h - 2
+		board_top = 1 + max(0, (available_h - SIZE) // 2)
+		left = max(0, (w - board_w) // 2)
+		return left, board_top, cell_w
+
+	def _cell_at(self, mx, my, w, h):
+		left, top, cell_w = self._board_geometry(w, h)
+		if mx < left or mx >= left + SIZE * cell_w:
+			return None
+		if my < top or my >= top + SIZE:
+			return None
+		return (my - top, (mx - left) // cell_w)
+
+	def handle_mouse(self, mouse, x, y, w, h):
+		cell = self._cell_at(x, y, w, h)
+		if mouse.kind == "move":
+			if self.status == "playing" and cell is not None and cell != self.cursor:
+				self.cursor = cell
+				return True
+			return False
+		if mouse.kind != "press":
+			return False
+		if cell is None:
+			return False
+		if mouse.button == "left":
+			self.cursor = cell
+			if self.status != "playing":
+				self.reset()
+			else:
+				self._reveal(*cell)
+			return True
+		if mouse.button == "right":
+			if self.status != "playing":
+				return False
+			self.cursor = cell
+			self._flag(*cell)
+			return True
+		return False
+
 	def handle_key(self, key):
 		name = key.name
 		if name == "char" and key.char.lower() == "r":
@@ -134,20 +176,18 @@ class MinesweeperApp(App):
 			status_text = f"Flags {flags_left:02d}  Minefield {SIZE}x{SIZE}"
 			status_fg = ACCENT
 		elif self.status == "won":
-			status_text = "YOU WIN!  Press r to play again"
+			status_text = "YOU WIN!  Click or press r to play again"
 			status_fg = GREEN
 		else:
-			status_text = "BOOM! Game over - press r to retry"
+			status_text = "BOOM! Game over - click or press r to retry"
 			status_fg = RED
 		canvas.fill(x, y, w, 1, " ", bg=PANEL)
 		canvas.text(x + 1, y, fit(status_text, w - 2), fg=status_fg, bg=PANEL, bold=True)
 
 		cell_w = 2
-		board_w = SIZE * cell_w
-		board_h = SIZE
-		available_h = h - 2  # header + footer
-		board_top = y + 1 + max(0, (available_h - board_h) // 2)
-		left = x + max(0, (w - board_w) // 2)
+		rel_left, rel_top, _ = self._board_geometry(w, h)
+		board_top = y + rel_top
+		left = x + rel_left
 
 		for r in range(SIZE):
 			for c in range(SIZE):
@@ -184,5 +224,5 @@ class MinesweeperApp(App):
 
 		footer_y = y + h - 1
 		canvas.fill(x, footer_y, w, 1, " ", bg=DARK)
-		hint = "Space:Open F:Flag R:New Arrows:Move"
+		hint = "Click:Open R-Click:Flag r:New Arrows"
 		canvas.text(x + max(1, (w - len(hint)) // 2), footer_y, hint[: w - 1], fg=MUTED, bg=DARK)

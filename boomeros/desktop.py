@@ -4,7 +4,7 @@ from .apps import APPS
 from .desktop_art import draw_boot_screen, draw_lock_screen, draw_wallpaper
 from .terminal import (
 	ACCENT, BLACK, DARK, DIM, GREEN, MUTED, PANEL_HI, PURPLE, RED, TEXT, WHITE,
-	YELLOW, Canvas, Terminal, mix, rgb,
+	YELLOW, Canvas, Mouse, Terminal, mix, rgb,
 )
 from .updater import Updater
 from .vfs import VFS, default_storage
@@ -24,6 +24,8 @@ ICON_CELL_W = 13
 ICON_CELL_H = 5
 ICON_START_X = 2
 ICON_START_Y = 2
+START_LABEL = " ◆ Start "
+DOUBLE_CLICK_TIME = 0.45
 
 
 def fit_pad(text, width, align="center"):
@@ -38,6 +40,11 @@ def fit_pad(text, width, align="center"):
 		return text.rjust(width)
 	left = (width - len(text)) // 2
 	return " " * left + text + " " * (width - left - len(text))
+
+
+def in_rect(x, y, rect):
+	rx, ry, rw, rh = rect
+	return rx <= x < rx + rw and ry <= y < ry + rh
 
 
 class Window:
@@ -68,7 +75,10 @@ class Desktop:
 		self.settings = settings
 		self.terminal = terminal or Terminal()
 		self.registry = list(registry or APPS)
-		self.apps_by_id = {cls.app_id: cls for cls in self.registry}
+		self.apps_by_id = {}
+		for cls in self.registry:
+			self.apps_by_id[cls.app_id.lower()] = cls
+			self.apps_by_id[cls.app_id.lower().replace("-", "_")] = cls
 		self.vfs = vfs if vfs is not None else VFS(default_storage())
 		self.updater = Updater(settings)
 		self._size_override = size
@@ -83,6 +93,11 @@ class Desktop:
 		self.exit_action = "shutdown"
 		self.start_time = time.monotonic()
 		self._cascade = 0
+		self._drag = None
+		self._last_icon_click = None
+		self._last_title_click = None
+		self._wallpaper_key = None
+		self._wallpaper_rows = None
 		self.menu_items = [
 			("app", cls.app_id, cls.title, cls.color or ACCENT) for cls in self.registry
 		] + [
@@ -128,7 +143,8 @@ class Desktop:
 			win.y = max(1, min(win.y, max(1, self.height - 1 - win.h)))
 
 	def open_app(self, app_id):
-		cls = self.apps_by_id.get(str(app_id).lower())
+		key = str(app_id).lower().strip()
+		cls = self.apps_by_id.get(key) or self.apps_by_id.get(key.replace("-", "_"))
 		if cls is None:
 			return False
 		for win in self.windows:
@@ -173,8 +189,18 @@ class Desktop:
 	def close_window(self, win):
 		if win not in self.windows:
 			return
+		on_close = getattr(win.app, "on_close", None)
+		if callable(on_close):
+			try:
+				on_close()
+			except Exception:
+				pass
 		was_active = self.active is win
 		self.windows.remove(win)
+		if self._drag is not None and self._drag[0] is win:
+			self._drag = None
+		if self._last_title_click is not None and self._last_title_click[0] is win:
+			self._last_title_click = None
 		if was_active:
 			visible = [w for w in self.windows if not w.minimized]
 			self.active = visible[-1] if visible else None
@@ -252,9 +278,18 @@ class Desktop:
 				self.terminal.enter()
 		return error_message
 
-	# ---------- input ----------
+	# ---------- keyboard input ----------
+
+	def handle_input(self, event):
+		"""Handle either a Key or a Mouse event; returns True if a redraw is useful."""
+		if isinstance(event, Mouse):
+			return self.handle_mouse(event)
+		self.handle_key(event)
+		return True
 
 	def handle_key(self, key):
+		self._last_icon_click = None
+		self._last_title_click = None
 		if self.locked:
 			self.locked = False
 			return
@@ -292,9 +327,10 @@ class Desktop:
 			return
 
 		# Desktop icon navigation when no window is active.
-		count = min(len(self.registry), ICON_COLS * 2)
+		count = len(self.registry)
 		if count == 0:
 			return
+		rows = max(1, (count + ICON_COLS - 1) // ICON_COLS)
 		if key.name in ("up", "down", "left", "right"):
 			col = self.selected_icon % ICON_COLS
 			row = self.selected_icon // ICON_COLS
@@ -305,14 +341,26 @@ class Desktop:
 			elif key.name == "up":
 				row = max(0, row - 1)
 			elif key.name == "down":
-				row = min(1, row + 1)
+				row = min(rows - 1, row + 1)
 			index = row * ICON_COLS + col
 			if index >= count:
 				index = count - 1
 			self.selected_icon = index
 		elif key.name == "enter":
-			if self.selected_icon < len(self.registry):
+			if self.selected_icon < count:
 				self.open_app(self.registry[self.selected_icon].app_id)
+
+	def _activate_menu_item(self, index):
+		kind, value, label, color = self.menu_items[index]
+		self.menu_open = False
+		if kind == "app":
+			self.open_app(value)
+		elif value == "lock":
+			self.request_logout()
+		elif value == "restart":
+			self.request_restart()
+		elif value == "shutdown":
+			self.request_shutdown()
 
 	def _handle_menu_key(self, key):
 		count = len(self.menu_items)
@@ -327,16 +375,251 @@ class Desktop:
 		elif key.name == "end":
 			self.menu_index = count - 1
 		elif key.name == "enter":
-			kind, value, label, color = self.menu_items[self.menu_index]
+			self._activate_menu_item(self.menu_index)
+
+	# ---------- mouse input ----------
+
+	def _taskbar_start_rect(self):
+		return (1, self.height - 1, len(START_LABEL), 1)
+
+	def _taskbar_layout(self):
+		w = self.width
+		y = self.height - 1
+		tray_x = max(0, w - len(" online  00:00") - 3)
+		bx = 1 + len(START_LABEL) + 1
+		limit = tray_x - 1
+		buttons = []
+		for win in self.windows:
+			avail = limit - bx
+			if avail < 7:
+				break
+			title = win.title
+			bw = min(max(8, len(title) + 4), 15, avail)
+			buttons.append((win, bx, bw))
+			bx += bw + 1
+		return buttons, tray_x
+
+	def _start_menu_rect(self):
+		menu_w = 30
+		menu_h = len(self.menu_items) + 6
+		x = 1
+		y = max(1, self.height - 1 - menu_h)
+		return x, y, menu_w, menu_h
+
+	def _menu_item_at(self, mx, my):
+		x, y, menu_w, menu_h = self._start_menu_rect()
+		if not (x <= mx < x + menu_w and y <= my < y + menu_h):
+			return None
+		row = y + 3
+		for i in range(len(self.menu_items)):
+			if i == self.menu_app_count:
+				row += 1
+			if my == row:
+				return i
+			row += 1
+		return None
+
+	def _icon_cell(self, index):
+		col = index % ICON_COLS
+		row = index // ICON_COLS
+		return ICON_START_X + col * ICON_CELL_W, ICON_START_Y + row * ICON_CELL_H
+
+	def _icon_at(self, mx, my):
+		for index in range(len(self.registry)):
+			cx, cy = self._icon_cell(index)
+			if cx <= mx < cx + ICON_CELL_W and cy <= my <= cy + 3:
+				return index
+		return None
+
+	def _window_at(self, mx, my):
+		for win in reversed(self.windows):
+			if win.minimized:
+				continue
+			if win.x <= mx < win.x + win.w and win.y <= my < win.y + win.h:
+				return win
+		return None
+
+	def _in_interior(self, win, mx, my):
+		return (win.x + 1 <= mx <= win.x + win.w - 2
+			and win.y + 1 <= my <= win.y + win.h - 2)
+
+	def _dispatch_mouse(self, win, mouse, focus=False):
+		if focus:
+			self.focus_window(win)
+		handler = getattr(win.app, "handle_mouse", None)
+		if not callable(handler):
+			return None
+		cw, ch = win.w - 2, win.h - 2
+		if cw <= 0 or ch <= 0:
+			return None
+		lx = mouse.x - (win.x + 1)
+		ly = mouse.y - (win.y + 1)
+		try:
+			result = handler(mouse, lx, ly, cw, ch)
+		except Exception:
+			return None
+		if result == "close":
+			self.close_window(win)
+		elif result == "minimize":
+			if win is self.active:
+				self.minimize_active()
+			else:
+				win.minimized = True
+		elif result == "maximize":
+			self.toggle_maximize(win)
+		return result
+
+	def _title_press(self, win, mouse):
+		mx, my = mouse.x, mouse.y
+		x, w = win.x, win.w
+		self._drag = None
+		if w >= 18:
+			if x + w - 4 <= mx <= x + w - 2:
+				self.close_window(win)
+				return
+			if x + w - 6 <= mx <= x + w - 5:
+				self.focus_window(win)
+				self._last_title_click = None
+				self.toggle_maximize(win)
+				return
+			if x + w - 8 <= mx <= x + w - 7:
+				if self.active is not win:
+					self.focus_window(win)
+				self._last_title_click = None
+				self.minimize_active()
+				return
+		now = time.monotonic()
+		last = self._last_title_click
+		self.focus_window(win)
+		if last is not None and last[0] is win and now - last[1] <= 0.4:
+			self._last_title_click = None
+			self.toggle_maximize(win)
+			return
+		self._last_title_click = (win, now)
+		if not win.maximized:
+			self._drag = (win, mx - win.x, my - win.y)
+
+	def _drag_window(self, mouse):
+		if self._drag is None or mouse.button != "left":
+			return False
+		win, off_x, off_y = self._drag
+		if win not in self.windows or win.maximized:
+			return False
+		nx = mouse.x - off_x
+		ny = mouse.y - off_y
+		nx = max(0, min(max(0, self.width - win.w), nx))
+		ny = max(1, min(max(1, self.height - 1 - win.h), ny))
+		if (nx, ny) != (win.x, win.y):
+			win.x, win.y = nx, ny
+			return True
+		return False
+
+	def _mouse_move(self, mouse):
+		if self.menu_open:
+			item = self._menu_item_at(mouse.x, mouse.y)
+			if item is not None and item != self.menu_index:
+				self.menu_index = item
+				return True
+			return False
+		win = self._window_at(mouse.x, mouse.y)
+		if win is not None and win is self.active and self._in_interior(win, mouse.x, mouse.y):
+			return bool(self._dispatch_mouse(win, mouse))
+		return False
+
+	def _mouse_wheel(self, mouse):
+		win = self._window_at(mouse.x, mouse.y)
+		if win is None or not self._in_interior(win, mouse.x, mouse.y):
+			return False
+		result = self._dispatch_mouse(win, mouse)
+		return bool(result)
+
+	def handle_mouse(self, mouse):
+		kind = mouse.kind
+		if self.locked:
+			if kind == "press" and mouse.button == "left":
+				self.locked = False
+				return True
+			return False
+		if kind == "drag":
+			return self._drag_window(mouse)
+		if kind == "release":
+			self._drag = None
+			return False
+		if kind == "move":
+			return self._mouse_move(mouse)
+		if kind == "wheel":
+			return self._mouse_wheel(mouse)
+		if kind != "press":
+			return False
+
+		mx, my = mouse.x, mouse.y
+		if mouse.button != "left":
+			if self.menu_open:
+				self.menu_open = False
+				return True
+			win = self._window_at(mx, my)
+			if win is not None and self._in_interior(win, mx, my):
+				self.focus_window(win)
+				self._dispatch_mouse(win, mouse)
+				return True
+			return False
+
+		if self.menu_open:
+			if in_rect(mx, my, self._taskbar_start_rect()):
+				self.menu_open = False
+				return True
+			item = self._menu_item_at(mx, my)
+			if item is not None:
+				self.menu_index = item
+				self._activate_menu_item(item)
+				return True
 			self.menu_open = False
-			if kind == "app":
-				self.open_app(value)
-			elif value == "lock":
-				self.request_logout()
-			elif value == "restart":
-				self.request_restart()
-			elif value == "shutdown":
-				self.request_shutdown()
+			return True
+
+		if my == self.height - 1:
+			if in_rect(mx, my, self._taskbar_start_rect()):
+				self.menu_open = True
+				self.menu_index = 0
+				return True
+			buttons, _ = self._taskbar_layout()
+			for win, bx, bw in buttons:
+				if bx <= mx < bx + bw:
+					if win is self.active and not win.minimized:
+						self.minimize_active()
+					else:
+						self.focus_window(win)
+					return True
+			return False
+
+		win = self._window_at(mx, my)
+		if win is not None:
+			if my == win.y:
+				self._title_press(win, mouse)
+				return True
+			if self._in_interior(win, mx, my):
+				self._dispatch_mouse(win, mouse, focus=True)
+			else:
+				self.focus_window(win)
+			return True
+
+		index = self._icon_at(mx, my)
+		if index is not None:
+			self.active = None
+			now = time.monotonic()
+			last = self._last_icon_click
+			self.selected_icon = index
+			if last is not None and last[0] == index and now - last[1] <= DOUBLE_CLICK_TIME:
+				self._last_icon_click = None
+				self.open_app(self.registry[index].app_id)
+			else:
+				self._last_icon_click = (index, now)
+			return True
+
+		self._last_icon_click = None
+		if self.active is not None:
+			self.active = None
+			return True
+		return False
 
 	# ---------- rendering ----------
 
@@ -351,7 +634,7 @@ class Desktop:
 			self._draw_too_small(canvas)
 			return canvas
 		self._layout_windows()
-		draw_wallpaper(canvas, 1, h - 2, self.settings.version)
+		self._paint_wallpaper(canvas)
 		self._draw_icons(canvas)
 		if self.active is None and not self.menu_open:
 			self._draw_desktop_hint(canvas)
@@ -363,6 +646,15 @@ class Desktop:
 		if self.menu_open:
 			self._draw_start_menu(canvas)
 		return canvas
+
+	def _paint_wallpaper(self, canvas):
+		key = (canvas.w, canvas.h, self.settings.version)
+		if self._wallpaper_key != key or self._wallpaper_rows is None:
+			surface = Canvas(canvas.w, canvas.h)
+			draw_wallpaper(surface, 1, canvas.h - 2, self.settings.version)
+			self._wallpaper_rows = surface.snapshot_rows(1, canvas.h - 1)
+			self._wallpaper_key = key
+		canvas.paste_rows(1, self._wallpaper_rows)
 
 	def _draw_too_small(self, canvas):
 		w, h = canvas.w, canvas.h
@@ -379,13 +671,8 @@ class Desktop:
 			if 0 <= y < h:
 				canvas.text(max(0, (w - len(text)) // 2), y, text, fg=fg, bg=rgb(7, 11, 24), bold=bold)
 
-	def _icon_cell(self, index):
-		col = index % ICON_COLS
-		row = index // ICON_COLS
-		return ICON_START_X + col * ICON_CELL_W, ICON_START_Y + row * ICON_CELL_H
-
 	def _draw_icons(self, canvas):
-		for index, cls in enumerate(self.registry[: ICON_COLS * 2]):
+		for index, cls in enumerate(self.registry):
 			cell_x, cell_y = self._icon_cell(index)
 			selected = index == self.selected_icon and self.active is None
 			color = cls.color or ACCENT
@@ -409,12 +696,13 @@ class Desktop:
 				canvas.text(label_x, label_y, label[: ICON_CELL_W - 1], fg=WHITE, bold=True)
 
 	def _draw_desktop_hint(self, canvas):
-		hint = " F1 Start  Arrows Select  Enter Open  F6 Windows  Ctrl+Q Quit "
+		hint = " F1 Start  ·  Click/double-click icons  ·  F6 Windows  ·  Ctrl+Q Quit "
 		w = canvas.w
 		x = max(0, (w - len(hint)) // 2)
 		y = canvas.h - 2
-		canvas.fill(x, y, len(hint), 1, " ", bg=TASKBAR_BG)
-		canvas.text(x, y, hint, fg=MUTED, bg=TASKBAR_BG)
+		shown = hint[: w - x] if x + len(hint) > w else hint
+		canvas.fill(x, y, len(shown), 1, " ", bg=TASKBAR_BG)
+		canvas.text(x, y, shown, fg=MUTED, bg=TASKBAR_BG)
 
 	def _draw_top_bar(self, canvas):
 		w = canvas.w
@@ -439,26 +727,19 @@ class Desktop:
 		w, h = canvas.w, canvas.h
 		y = h - 1
 		canvas.fill(0, y, w, 1, " ", bg=TASKBAR_BG)
-		start_label = " ◆ Start "
 		start_bg = ACCENT if self.menu_open else rgb(18, 58, 64)
 		start_fg = BLACK if self.menu_open else ACCENT
-		canvas.text(1, y, start_label, fg=start_fg, bg=start_bg, bold=True)
+		canvas.text(1, y, START_LABEL, fg=start_fg, bg=start_bg, bold=True)
 
 		now = time.localtime()
 		clock = time.strftime("%H:%M", now)
 		tray_text = f" online  {clock}"
-		tray_x = max(0, w - len(tray_text) - 3)
+		buttons, tray_x = self._taskbar_layout()
 		canvas.text(tray_x, y, "●", fg=GREEN, bg=TASKBAR_BG, bold=True)
 		canvas.text(tray_x + 2, y, tray_text, fg=MUTED, bg=TASKBAR_BG)
 
-		bx = 1 + len(start_label) + 1
-		limit = tray_x - 1
-		for win in self.windows:
-			avail = limit - bx
-			if avail < 7:
-				break
+		for win, bx, bw in buttons:
 			title = win.title
-			bw = min(max(8, len(title) + 4), 15, avail)
 			label = fit_pad(title, bw - 2, "center")
 			if win is self.active:
 				bg, fg, bold = ACCENT, BLACK, True
@@ -467,15 +748,12 @@ class Desktop:
 			else:
 				bg, fg, bold = TASKBAR_BTN, TEXT, False
 			canvas.text(bx, y, " " + label + " ", fg=fg, bg=bg, bold=bold)
-			bx += bw + 1
 
 	def _draw_start_menu(self, canvas):
 		items = self.menu_items
 		menu_w = 30
 		inner_w = menu_w - 2
-		menu_h = len(items) + 6
-		x = 1
-		y = max(1, canvas.h - 1 - menu_h)
+		x, y, _, menu_h = self._start_menu_rect()
 		if x + menu_w > canvas.w or y < 1:
 			return
 		# shadow
@@ -518,7 +796,7 @@ class Desktop:
 		# footer
 		footer_y = y + menu_h - 2
 		canvas.fill(x + 1, footer_y, inner_w, 1, " ", bg=MENU_BG)
-		canvas.text(x + 2, footer_y, fit_pad("Up/Down  Enter  Esc", inner_w - 2, "center"), fg=MUTED, bg=MENU_BG)
+		canvas.text(x + 2, footer_y, fit_pad("Up/Down/Click  Enter  Esc", inner_w - 2, "center"), fg=MUTED, bg=MENU_BG)
 
 	def _draw_window(self, canvas, win, active):
 		x, y, w, h = win.x, win.y, win.w, win.h
@@ -541,7 +819,9 @@ class Desktop:
 			buttons_w = 9
 			close_bg = CLOSE_BG if active else CLOSE_BG_IDLE
 			canvas.put(x + w - 8, y, "─", fg=title_fg, bg=title_bg, bold=True)
+			canvas.put(x + w - 7, y, " ", fg=title_fg, bg=title_bg)
 			canvas.put(x + w - 6, y, "□", fg=title_fg, bg=title_bg, bold=True)
+			canvas.put(x + w - 5, y, " ", fg=title_fg, bg=title_bg)
 			canvas.fill(x + w - 4, y, 3, 1, " ", bg=close_bg)
 			canvas.put(x + w - 3, y, "✕", fg=WHITE if active else MUTED, bg=close_bg, bold=True)
 		title = win.display_title
@@ -566,6 +846,22 @@ class Desktop:
 			win.app.render(canvas, x + 1, y + 1, cw, ch, active)
 
 	# ---------- main loop ----------
+
+	def _tick_interval(self):
+		interval = None
+		for win in self.windows:
+			if win.minimized:
+				continue
+			getter = getattr(win.app, "tick_interval", None)
+			if not callable(getter):
+				continue
+			try:
+				value = getter()
+			except Exception:
+				value = None
+			if value is not None and value > 0:
+				interval = value if interval is None else min(interval, float(value))
+		return interval
 
 	def _run_boot(self):
 		start = time.monotonic()
@@ -592,18 +888,51 @@ class Desktop:
 			self.start_time = time.monotonic()
 			self.running = True
 			self.exit_action = "shutdown"
-			last_clock = ""
+			last_minute = time.strftime("%H:%M")
+			last_size = None
+			last_tick = time.monotonic()
 			dirty = True
 			while self.running:
-				clock = time.strftime("%H:%M:%S")
-				if dirty or clock != last_clock:
+				tick = self._tick_interval()
+				timeout = 0.25 if tick is None else min(0.25, tick)
+				event = self.terminal.read_key(timeout)
+				if event is None:
+					now = time.monotonic()
+					size = self._current_size()
+					minute = time.strftime("%H:%M")
+					periodic = minute != last_minute or size != last_size
+					if tick is not None and now - last_tick >= tick:
+						periodic = True
+					if dirty or periodic:
+						self.terminal.draw(self.render())
+						last_minute = minute
+						last_size = size
+						last_tick = now
+						dirty = False
+					continue
+				batch = [event]
+				while len(batch) < 256:
+					more = self.terminal.read_key(0)
+					if more is None:
+						break
+					batch.append(more)
+				changed = False
+				for ev in batch:
+					if isinstance(ev, Mouse):
+						if self.handle_mouse(ev):
+							changed = True
+					else:
+						self.handle_key(ev)
+						changed = True
+					if not self.running:
+						break
+				if changed:
+					now = time.monotonic()
 					self.terminal.draw(self.render())
-					last_clock = clock
+					last_minute = time.strftime("%H:%M")
+					last_size = self._current_size()
+					last_tick = now
 					dirty = False
-				key = self.terminal.read_key(0.15)
-				if key is not None:
-					self.handle_key(key)
-					dirty = True
 		finally:
 			self.terminal.leave()
 

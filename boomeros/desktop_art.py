@@ -222,7 +222,7 @@ def draw_lock_screen(canvas, version):
 		canvas.fill(0, uy, width, 1, " ", fg=TEXT, bg=user_bg)
 		canvas.text(max(0, (width - len(user)) // 2), uy, user, fg=muted_on(user_bg), bg=user_bg)
 
-	msg = " Press Enter to unlock "
+	msg = " Press Enter to unlock  (or click) "
 	my = min(height - 2, cy + 12)
 	if my >= 0 and height >= 10:
 		mx = max(0, (width - len(msg)) // 2)

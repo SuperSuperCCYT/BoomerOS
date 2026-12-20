@@ -1,7 +1,7 @@
 import posixpath
 import time
 
-from ..terminal import ACCENT, BLUE, DARK, DIM, GREEN, MUTED, PANEL, RED, TEXT, WHITE
+from ..terminal import ACCENT, BLACK, BLUE, DARK, DIM, GREEN, MUTED, PANEL, RED, TEXT, WHITE, YELLOW
 from . import App, fit, wrap_text
 
 
@@ -25,6 +25,7 @@ class TerminalApp(App):
 		]
 		self.history = []
 		self.history_pos = 0
+		self.scroll = 0
 
 	def prompt_text(self):
 		where = "~" if self.cwd == "/" else "~" + self.cwd
@@ -34,6 +35,7 @@ class TerminalApp(App):
 		self.lines.append((str(text), fg))
 		if len(self.lines) > 400:
 			self.lines = self.lines[-400:]
+		self.scroll = 0
 
 	@property
 	def vfs(self):
@@ -160,11 +162,44 @@ class TerminalApp(App):
 		self.out("  Shell:    boomer-sh 1.0", TEXT)
 		self.out("  Desktop:  Boomer Desktop", TEXT)
 		self.out(f"  Size:     {getattr(self, '_last_w', 60)}x{getattr(self, '_last_h', 17)} chars", TEXT)
-		self.out("  Apps:     Files, Notepad, Calculator, Terminal, Minesweeper, System", TEXT)
+		self.out("  Apps:     Files, Notepad, Calculator, Terminal, Minesweeper, System, Bit AI", TEXT)
 		self.out("  Theme:    Midnight Teal", TEXT)
+
+	def _visual_lines(self, width):
+		visual = []
+		for text, fg in self.lines:
+			if text == "":
+				visual.append(("", fg))
+				continue
+			for part in wrap_text(text, width):
+				visual.append((part, fg))
+		return visual
+
+	def handle_mouse(self, mouse, x, y, w, h):
+		if mouse.kind != "wheel":
+			return False
+		delta = 3 if mouse.button == "up" else (-3 if mouse.button == "down" else 0)
+		if not delta:
+			return False
+		rows = max(1, h - 1)
+		width = max(1, w - 1)
+		total = len(self._visual_lines(width))
+		max_scroll = max(0, total - rows)
+		new_scroll = max(0, min(max_scroll, self.scroll + delta))
+		if new_scroll != self.scroll:
+			self.scroll = new_scroll
+			return True
+		return False
 
 	def handle_key(self, key):
 		name = key.name
+		if name == "pgup":
+			self.scroll += max(1, getattr(self, "_last_h", 17) - 2)
+			return None
+		if name == "pgdn":
+			self.scroll = max(0, self.scroll - max(1, getattr(self, "_last_h", 17) - 2))
+			return None
+		self.scroll = 0
 		if name == "char":
 			if len(self.input) < 400:
 				self.input += key.char
@@ -205,17 +240,17 @@ class TerminalApp(App):
 		canvas.fill(x, y, w, h, " ", bg=DARK)
 		rows = max(1, h - 1)
 		width = max(1, w - 1)
-		visual = []
-		for text, fg in self.lines:
-			if text == "":
-				visual.append(("", fg))
-				continue
-			for part in wrap_text(text, width):
-				visual.append((part, fg))
-		visible = visual[-rows:]
-		start = rows - len(visible)
+		visual = self._visual_lines(width)
+		total = len(visual)
+		max_scroll = max(0, total - rows)
+		if self.scroll > max_scroll:
+			self.scroll = max_scroll
+		end = total - self.scroll
+		start = max(0, end - rows)
+		visible = visual[start:end]
+		leading = rows - len(visible)
 		for i, (text, fg) in enumerate(visible):
-			canvas.text(x, y + start + i, fit(text, width), fg=fg, bg=DARK)
+			canvas.text(x, y + leading + i, fit(text, width), fg=fg, bg=DARK)
 
 		prompt_y = y + h - 1
 		prefix = self.prompt_text()
@@ -229,3 +264,7 @@ class TerminalApp(App):
 			cursor_x = input_x + len(shown)
 			if cursor_x < x + w:
 				canvas.put(cursor_x, prompt_y, " ", fg=PANEL, bg=ACCENT, bold=False)
+		if self.scroll > 0:
+			tag = f" SCROLL +{self.scroll} "
+			if len(tag) < w:
+				canvas.text(x + w - len(tag), prompt_y, tag, fg=BLACK, bg=YELLOW, bold=True)

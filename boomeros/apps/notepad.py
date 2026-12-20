@@ -20,6 +20,7 @@ class NotepadApp(App):
 		self.cursor = 0
 		self.dirty = False
 		self.scroll = 0
+		self.follow = True
 		self.message = ""
 		self.load_document("/Documents/Welcome.txt")
 
@@ -32,6 +33,7 @@ class NotepadApp(App):
 		self.cursor = 0
 		self.dirty = False
 		self.scroll = 0
+		self.follow = True
 		self.message = "Opened " + path.rsplit("/", 1)[-1]
 
 	def _layout(self, width):
@@ -74,12 +76,42 @@ class NotepadApp(App):
 				cursor_col = se - ss
 		return lines, segments, cursor_line, cursor_col
 
+	def handle_mouse(self, mouse, x, y, w, h):
+		width = max(1, w - 2)
+		editor_h = max(1, h - 2)
+		if mouse.kind == "wheel":
+			delta = -3 if mouse.button == "up" else (3 if mouse.button == "down" else 0)
+			if not delta:
+				return False
+			lines, _, _, _ = self._layout(width)
+			new_scroll = max(0, min(max(0, len(lines) - editor_h), self.scroll + delta))
+			if new_scroll == self.scroll:
+				return False
+			self.follow = False
+			self.scroll = new_scroll
+			return True
+		if mouse.kind == "press" and mouse.button == "left":
+			row = y - 1
+			if 0 <= row < editor_h and 0 <= x < w:
+				lines, segments, _, _ = self._layout(width)
+				self.follow = True
+				index = self.scroll + row
+				if index < len(lines):
+					ss, se = segments[index]
+					col = max(0, min(x - 1, se - ss))
+					self.cursor = ss + col
+				else:
+					self.cursor = len(self.text)
+				return True
+		return False
+
 	def handle_key(self, key):
 		name = key.name
 		if name == "ctrl+s":
 			self.save()
 			return None
 
+		self.follow = True
 		width = max(1, getattr(self, "_last_width", 60))
 		lines, segments, cline, ccol = self._layout(width)
 
@@ -149,10 +181,11 @@ class NotepadApp(App):
 		width = max(1, w - 2)
 		lines, segments, cline, ccol = self._layout(width)
 
-		if cline < self.scroll:
-			self.scroll = cline
-		if cline >= self.scroll + editor_h:
-			self.scroll = cline - editor_h + 1
+		if self.follow:
+			if cline < self.scroll:
+				self.scroll = cline
+			if cline >= self.scroll + editor_h:
+				self.scroll = cline - editor_h + 1
 		self.scroll = max(0, min(self.scroll, max(0, len(lines) - editor_h)))
 
 		for row in range(editor_h):
@@ -171,5 +204,5 @@ class NotepadApp(App):
 
 		footer_y = y + h - 1
 		canvas.fill(x, footer_y, w, 1, " ", bg=PANEL)
-		status = self.message if self.message else "Ctrl+S Save  Arrows Move  Enter New line"
+		status = self.message if self.message else "Ctrl+S Save  Click/Arrows Move  Enter New line  Wheel Scroll"
 		canvas.text(x + 1, footer_y, fit(status, w - 2), fg=MUTED, bg=PANEL)

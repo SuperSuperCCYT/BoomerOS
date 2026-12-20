@@ -23,17 +23,40 @@ class SystemApp(App):
 	def __init__(self, desktop):
 		super().__init__(desktop)
 		self.message = "System is ready."
+		self._buttons = []
 
-	def handle_key(self, key):
-		if key.name == "char" and key.char.lower() == "u":
+	def tick_interval(self):
+		return 0.5
+
+	def _trigger(self, action):
+		if action == "update":
 			self.message = "Checking for updates..."
 			error = self.desktop.run_updater()
 			self.message = f"Update error: {error}" if error else "Update check finished."
-		elif key.name == "char" and key.char.lower() == "r":
+		elif action == "restart":
 			self.desktop.request_restart()
-		elif key.name == "char" and key.char.lower() == "l":
+		elif action == "lock":
 			self.desktop.request_logout()
+
+	def handle_key(self, key):
+		if key.name == "char":
+			ch = key.char.lower()
+			if ch == "u":
+				self._trigger("update")
+			elif ch == "r":
+				self._trigger("restart")
+			elif ch == "l":
+				self._trigger("lock")
 		return None
+
+	def handle_mouse(self, mouse, x, y, w, h):
+		if mouse.kind != "press" or mouse.button != "left":
+			return False
+		for bx, by, bw, action in self._buttons:
+			if bx <= x < bx + bw and by <= y < by + 1:
+				self._trigger(action)
+				return True
+		return False
 
 	def render(self, canvas, x, y, w, h, active):
 		if w < 20 or h < 6:
@@ -78,6 +101,7 @@ class SystemApp(App):
 			"F1  Start menu       F6  Switch windows",
 			"F2  Maximize         F3  Minimize window",
 			"F4  Close window     Ctrl+Q  Shut down",
+			"Mouse: click buttons, drag, scroll wheel",
 		]
 		for line in shortcuts:
 			if row >= bottom:
@@ -89,15 +113,20 @@ class SystemApp(App):
 		footer_y = y + h - 2
 		canvas.fill(x, footer_y, w, 2, " ", bg=PANEL)
 		buttons = [
-			(" u ", "Check updates", ACCENT),
-			(" r ", "Restart", YELLOW),
-			(" l ", "Lock screen", PURPLE),
+			(" u ", "Check updates", ACCENT, "update"),
+			(" r ", "Restart", YELLOW, "restart"),
+			(" l ", "Lock screen", PURPLE, "lock"),
 		]
 		bx = x + 2
-		for badge, label, color in buttons:
-			if bx + len(badge) + 1 + len(label) >= x + w - 1:
+		hit = []
+		rel_y = footer_y - y
+		for badge, label, color, action in buttons:
+			width = len(badge) + 1 + len(label)
+			if bx + width >= x + w - 1:
 				break
 			canvas.text(bx, footer_y, badge, fg=DARK, bg=color, bold=True)
 			canvas.text(bx + len(badge) + 1, footer_y, label, fg=TEXT, bg=PANEL)
-			bx += len(badge) + len(label) + 4
+			hit.append((bx - x, rel_y, width, action))
+			bx += width + 3
+		self._buttons = hit
 		canvas.text(x + 2, footer_y + 1, fit(self.message, w - 4), fg=DIM, bg=PANEL)

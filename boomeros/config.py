@@ -49,6 +49,7 @@ class Settings:
 	github_token: str
 	user_agent: str = f"BoomerOS-Updater/{VERSION}"
 	max_update_size: int = 5_000_000
+	bit_ai_url: str = "https://bit-ai.bitai.workers.dev"
 
 	@property
 	def update_api_url(self):
@@ -64,4 +65,5 @@ def load_settings():
 		github_repo=os.environ.get("GITHUB_REPO", "BoomerOS"),
 		github_branch=os.environ.get("GITHUB_BRANCH", "main"),
 		github_token=os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN", ""),
+		bit_ai_url=os.environ.get("BIT_AI_URL", "https://bit-ai.bitai.workers.dev").rstrip("/"),
 	)
