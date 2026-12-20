@@ -5,7 +5,7 @@
       "code": "import random\ninput(\"Press Enter to roll the die...\")\nprint(\"You rolled: \" + str(random.randint(1, 6)))\nprint(\"Lucky day!\")",
       "created_at": "2026-12-20T02:45:51Z",
       "description": "Press Enter and roll a lucky six-sided die.",
-      "downloads": 1,
+      "downloads": 2,
       "id": "app-146cfe7f",
       "language": "python",
       "name": "Dice Roll",
