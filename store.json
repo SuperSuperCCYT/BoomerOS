@@ -1,0 +1,21 @@
+{
+  "apps": {
+    "app-5ad551f8": {
+      "author": "BoomerOS Team",
+      "code": "name = input(\"What's your name? \")\nprint(\"Hello, \" + name + \"!\")\nprint(\"Welcome to BoomerOS!\")",
+      "created_at": "2026-12-20T02:45:49Z",
+      "description": "Classic greeting app - say hello and try the App Store.",
+      "downloads": 0,
+      "id": "app-5ad551f8",
+      "language": "python",
+      "name": "Hello BoomerOS",
+      "owner_hash": "9aac6b17cfc5079e791c744c6df4de0c9d2baf73b82dab197d9aa576a2bb99dc",
+      "rating_count": 0,
+      "rating_sum": 0,
+      "updated_at": "2026-12-20T02:45:49Z",
+      "version": 1
+    }
+  },
+  "ratings": {},
+  "schema": 1
+}
