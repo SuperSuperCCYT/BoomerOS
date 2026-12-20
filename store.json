@@ -20,7 +20,7 @@
       "code": "count = 1\nwhile count <= 5:\n    print \"Count: \" + count\n    count = count + 1\nprint \"BoomerScript works inside BoomerOS!\"",
       "created_at": "2026-12-20T02:45:50Z",
       "description": "Counts to five in BoomerScript, built right into BoomerOS.",
-      "downloads": 0,
+      "downloads": 1,
       "id": "app-5ad22831",
       "language": "boomerscript",
       "name": "Boomer Counter",
