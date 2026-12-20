@@ -18,7 +18,6 @@ STORE_FILE = "store.json"
 MAX_NAME = 40
 MAX_AUTHOR = 30
 MAX_DESCRIPTION = 160
-MAX_CODE = 50_000
 OWNERSHIP_ERROR = "You can only edit apps you made yourself."
 
 LANGUAGES = [
@@ -173,8 +172,6 @@ def validate_app_fields(fields):
 	code = code.replace("\r\n", "\n").replace("\r", "\n").strip("\n")
 	if not code.strip():
 		raise StoreError("Write some code before publishing.")
-	if len(code) > MAX_CODE:
-		raise StoreError(f"Code is too long (maximum {MAX_CODE:,} characters).")
 	return {
 		"name": name,
 		"description": description,
