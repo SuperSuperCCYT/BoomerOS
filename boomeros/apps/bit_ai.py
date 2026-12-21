@@ -2,6 +2,7 @@
 
 import http.cookiejar
 import json
+import re
 import threading
 import time
 import urllib.error
@@ -16,6 +17,14 @@ from . import App, draw_scrollbar, fit, wrap_text
 
 DEFAULT_BASE_URL = "https://bit-ai.bitai.workers.dev"
 SPINNER = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
+_OWNER_NAME_SEPARATORS = re.compile(r"[\s._-]+")
+OWNER_USERNAME = "fishfeelstudios"
+# Field slots shared with the auth form. The owner secret is kept separate so
+# older code/tests that assign a three-item ``fields`` list keep working.
+FIELD_USERNAME = 0
+FIELD_PASSWORD = 1
+FIELD_DISPLAY = 2
+FIELD_OWNER = 3
 STAGE_LABELS = {
 	"received": "Request received",
 	"preparing": "Preparing request",
@@ -27,13 +36,31 @@ STAGE_LABELS = {
 
 
 class BitAiError(Exception):
-	def __init__(self, message, status=0):
+	def __init__(self, message, status=0, data=None):
 		super().__init__(message)
 		self.status = status
+		self.data = data
 
 
 class BitAiCancelled(Exception):
 	pass
+
+
+def is_owner_name(value):
+	"""Mirror the Bit website's owner-name check (FishFeel Studios variants)."""
+	if value is None:
+		return False
+	return _OWNER_NAME_SEPARATORS.sub("", str(value).lower()) == OWNER_USERNAME
+
+
+def _needs_owner_secret(payload):
+	"""True when the API error asks the client to reveal the owner secret field."""
+	if not isinstance(payload, dict):
+		return False
+	if payload.get("need_owner_secret"):
+		return True
+	nested = payload.get("data")
+	return isinstance(nested, dict) and bool(nested.get("need_owner_secret"))
 
 
 def _message_of(payload):
@@ -182,7 +209,12 @@ class BitAiClient:
 				raw = b""
 			status = error.code
 			error.close()
-			raise BitAiError(_error_text(_decode_json(raw), status), status)
+			payload = _decode_json(raw)
+			raise BitAiError(
+				_error_text(payload, status),
+				status,
+				payload if isinstance(payload, dict) else None,
+			)
 		except (urllib.error.URLError, OSError, TimeoutError, ValueError) as error:
 			reason = getattr(error, "reason", None) or error
 			raise BitAiError(f"Network error: {reason}")
@@ -210,16 +242,21 @@ class BitAiClient:
 		user = data.get("user")
 		return user if isinstance(user, dict) else None
 
-	def login(self, username, password):
-		data = self._request("POST", "/api/auth/login", {"username": username, "password": password})
+	def login(self, username, password, owner_secret=None):
+		payload = {"username": username, "password": password}
+		if owner_secret is not None or is_owner_name(username):
+			payload["owner_secret"] = owner_secret or ""
+		data = self._request("POST", "/api/auth/login", payload)
 		self._save_cookies()
 		user = data.get("user") if isinstance(data.get("user"), dict) else None
 		return user
 
-	def signup(self, username, password, display_name=None):
+	def signup(self, username, password, display_name=None, owner_secret=None):
 		payload = {"username": username, "password": password}
 		if display_name:
 			payload["display_name"] = display_name
+		if owner_secret is not None or is_owner_name(username):
+			payload["owner_secret"] = owner_secret or ""
 		data = self._request("POST", "/api/auth/signup", payload)
 		self._save_cookies()
 		user = data.get("user") if isinstance(data.get("user"), dict) else None
@@ -266,7 +303,12 @@ class BitAiClient:
 				raw = b""
 			status = error.code
 			error.close()
-			raise BitAiError(_error_text(_decode_json(raw), status), status)
+			payload = _decode_json(raw)
+			raise BitAiError(
+				_error_text(payload, status),
+				status,
+				payload if isinstance(payload, dict) else None,
+			)
 		except (urllib.error.URLError, OSError, TimeoutError, ValueError) as error:
 			reason = getattr(error, "reason", None) or error
 			raise BitAiError(f"Network error: {reason}")
@@ -354,6 +396,8 @@ class BitAiApp(App):
 		self.user = None
 		self.auth_mode = "login"
 		self.fields = ["", "", ""]
+		self.owner_secret = ""
+		self.owner_revealed = False
 		self.focus = 0
 		self.auth_error = ""
 		self.auth_busy = False
@@ -452,12 +496,73 @@ class BitAiApp(App):
 			error = str(err) or err.__class__.__name__
 		self._post("session", user, error)
 
+	# ----- auth fields (mirrors the Bit website) -----
+
+	def _ensure_fields(self):
+		if not isinstance(self.fields, list):
+			self.fields = ["", "", ""]
+		while len(self.fields) < 3:
+			self.fields.append("")
+
+	def _field_value(self, idx):
+		if idx == FIELD_OWNER:
+			return self.owner_secret
+		self._ensure_fields()
+		value = self.fields[idx]
+		return value if isinstance(value, str) else ""
+
+	def _set_field_value(self, idx, value):
+		if idx == FIELD_OWNER:
+			self.owner_secret = value
+			return
+		self._ensure_fields()
+		self.fields[idx] = value
+
+	def _owner_field_visible(self):
+		return self.owner_revealed or is_owner_name(self._field_value(FIELD_USERNAME))
+
+	def _auth_field_indices(self):
+		indices = [FIELD_USERNAME, FIELD_PASSWORD]
+		if self.auth_mode == "signup":
+			indices.append(FIELD_DISPLAY)
+		if self._owner_field_visible():
+			indices.append(FIELD_OWNER)
+		return indices
+
+	def _clamp_focus(self, indices=None):
+		if indices is None:
+			indices = self._auth_field_indices()
+		if self.focus in indices:
+			return
+		lower = [idx for idx in indices if idx < self.focus]
+		self.focus = lower[-1] if lower else indices[0]
+
+	def _set_auth_mode(self, mode):
+		self.auth_mode = "signup" if mode == "signup" else "login"
+		# The website recomputes owner visibility from the username on mode switch.
+		self.owner_revealed = False
+		self._clamp_focus()
+		self.auth_error = ""
+
+	def _username_changed(self):
+		# Typing a non-owner name hides a field that was only revealed by an error.
+		if not is_owner_name(self._field_value(FIELD_USERNAME)):
+			self.owner_revealed = False
+		self._clamp_focus()
+
+	def _reset_auth_fields(self):
+		self.fields = ["", "", ""]
+		self.owner_secret = ""
+		self.owner_revealed = False
+		self.focus = 0
+
 	def _submit_auth(self):
 		if self.auth_busy:
 			return
-		username = self.fields[0].strip()
-		password = self.fields[1]
-		display_name = self.fields[2].strip()
+		username = self._field_value(FIELD_USERNAME).strip()
+		password = self._field_value(FIELD_PASSWORD)
+		display_name = self._field_value(FIELD_DISPLAY).strip()
+		owner_secret = self._field_value(FIELD_OWNER) if self._owner_field_visible() else None
 		mode = self.auth_mode
 		if not username:
 			self.auth_error = "Enter a username."
@@ -467,14 +572,14 @@ class BitAiApp(App):
 			return
 		self.auth_error = ""
 		self.auth_busy = True
-		self._spawn(self._worker_auth, mode, username, password, display_name)
+		self._spawn(self._worker_auth, mode, username, password, display_name, owner_secret)
 
-	def _worker_auth(self, mode, username, password, display_name):
+	def _worker_auth(self, mode, username, password, display_name, owner_secret=None):
 		try:
 			if mode == "signup":
-				user = self.client.signup(username, password, display_name or None)
+				user = self.client.signup(username, password, display_name or None, owner_secret=owner_secret)
 			else:
-				user = self.client.login(username, password)
+				user = self.client.login(username, password, owner_secret=owner_secret)
 			if user is None:
 				try:
 					user = self.client.me()
@@ -482,7 +587,7 @@ class BitAiApp(App):
 					user = None
 			self._post("auth_ok", user)
 		except BitAiError as err:
-			self._post("auth_err", str(err))
+			self._post("auth_err", str(err), getattr(err, "data", None))
 		except Exception as err:
 			self._post("auth_err", str(err) or err.__class__.__name__)
 
@@ -555,22 +660,24 @@ class BitAiApp(App):
 				self.notice = error or "Sign in to Bit AI to start chatting."
 		elif kind == "auth_ok":
 			user = args[0] if args else None
-			username = self.fields[0].strip()
+			username = self._field_value(FIELD_USERNAME).strip()
 			self.auth_busy = False
 			self.auth_error = ""
-			self.fields = ["", "", ""]
-			self.focus = 0
+			self._reset_auth_fields()
 			self._enter_chat(user or {"username": username})
 		elif kind == "auth_err":
 			self.auth_busy = False
 			self.auth_error = str(args[0]) if args else "Something went wrong."
+			data = args[1] if len(args) > 1 else None
+			if _needs_owner_secret(data):
+				self.owner_revealed = True
+				self.focus = FIELD_OWNER
 		elif kind == "logged_out":
 			self.auth_busy = False
 			self.user = None
 			self.mode = "auth"
 			self.auth_mode = "login"
-			self.fields = ["", "", ""]
-			self.focus = 0
+			self._reset_auth_fields()
 			self.auth_error = ""
 			self.notice = "Signed out."
 			self._reset_chat()
@@ -865,7 +972,8 @@ class BitAiApp(App):
 		signup = self.auth_mode == "signup"
 		compact = h < 22
 		gap = 0 if compact else 1
-		nf = 3 if signup else 2
+		field_indices = self._auth_field_indices()
+		nf = len(field_indices)
 		if compact:
 			# one row each for tabs, inline fields, submit and message
 			content_rows = 1 + nf + 1 + 1
@@ -892,14 +1000,24 @@ class BitAiApp(App):
 		row = cy + 1
 		bottom = cy + card_h - 1
 
-		labels = ["Username", "Password"] + (["Display name"] if signup else [])
-		placeholders = ["username", "password", "display name (optional)"]
+		labels = {
+			FIELD_USERNAME: "Username",
+			FIELD_PASSWORD: "Password",
+			FIELD_DISPLAY: "Display name",
+			FIELD_OWNER: "Owner secret",
+		}
+		placeholders = {
+			FIELD_USERNAME: "username",
+			FIELD_PASSWORD: "password",
+			FIELD_DISPLAY: "display name (optional)",
+			FIELD_OWNER: "owner secret",
+		}
 
 		def draw_box(idx, box_x, row, box_w):
 			focused = self.focus == idx
 			canvas.fill(box_x, row, box_w, 1, " ", bg=PANEL_HI)
-			value = self.fields[idx]
-			shown = "*" * len(value) if idx == 1 else value
+			value = self._field_value(idx)
+			shown = "*" * len(value) if idx in (FIELD_PASSWORD, FIELD_OWNER) else value
 			room = max(1, box_w - 2)
 			if len(shown) > room:
 				shown = shown[-room:]
@@ -927,13 +1045,13 @@ class BitAiApp(App):
 			row += 1
 
 		if compact:
-			label_w = min(max(len(label) for label in labels), max(1, (card_w - 10) // 2))
-			for idx, label in enumerate(labels):
+			label_w = min(max(len(labels[idx]) for idx in field_indices), max(1, (card_w - 10) // 2))
+			for idx in field_indices:
 				if row >= bottom:
 					break
 				focused = self.focus == idx
 				canvas.text(
-					cx + 2, row, fit(label, label_w),
+					cx + 2, row, fit(labels[idx], label_w),
 					fg=ACCENT if focused else MUTED, bg=PANEL, bold=focused,
 				)
 				box_x = cx + 3 + label_w
@@ -941,12 +1059,12 @@ class BitAiApp(App):
 				draw_box(idx, box_x, row, box_w)
 				row += 1
 		else:
-			for idx, label in enumerate(labels):
+			for idx in field_indices:
 				if row >= bottom:
 					break
 				focused = self.focus == idx
 				canvas.text(
-					cx + 2, row, fit(label, card_w - 4),
+					cx + 2, row, fit(labels[idx], card_w - 4),
 					fg=ACCENT if focused else MUTED, bg=PANEL, bold=focused,
 				)
 				row += 1
@@ -1156,34 +1274,42 @@ class BitAiApp(App):
 
 	def _auth_key(self, key):
 		name = key.name
-		nf = 3 if self.auth_mode == "signup" else 2
+		indices = self._auth_field_indices()
+		self._clamp_focus(indices)
 		if name == "ctrl+t":
-			self.auth_mode = "login" if self.auth_mode == "signup" else "signup"
-			self.focus = min(self.focus, (3 if self.auth_mode == "signup" else 2) - 1)
-			self.auth_error = ""
+			self._set_auth_mode("login" if self.auth_mode == "signup" else "signup")
 			return
-		if name in ("tab", "down"):
-			self.focus = (self.focus + 1) % nf
+		if name in ("tab", "down", "right"):
+			pos = indices.index(self.focus)
+			self.focus = indices[(pos + 1) % len(indices)]
 			return
-		if name == "up":
-			self.focus = (self.focus - 1) % nf
+		if name in ("up", "left"):
+			pos = indices.index(self.focus)
+			self.focus = indices[(pos - 1) % len(indices)]
 			return
 		if name == "enter":
 			self._submit_auth()
 			return
 		if name == "backspace":
-			self.fields[self.focus] = self.fields[self.focus][:-1]
+			value = self._field_value(self.focus)
+			self._set_field_value(self.focus, value[:-1])
+			if self.focus == FIELD_USERNAME:
+				self._username_changed()
 			return
 		if name == "ctrl+u":
-			self.fields[self.focus] = ""
+			self._set_field_value(self.focus, "")
+			if self.focus == FIELD_USERNAME:
+				self._username_changed()
 			return
 		if name == "esc":
 			self.auth_error = ""
 			return
 		if name == "char":
-			value = self.fields[self.focus] + key.char
-			if len(value) <= 200:
-				self.fields[self.focus] = value
+			value = self._field_value(self.focus)
+			if len(value) < 200:
+				self._set_field_value(self.focus, value + key.char)
+				if self.focus == FIELD_USERNAME:
+					self._username_changed()
 			self.auth_error = ""
 
 	def _chat_key(self, key):
@@ -1310,16 +1436,16 @@ class BitAiApp(App):
 				continue
 			if key.startswith("field:"):
 				try:
-					self.focus = int(key.split(":", 1)[1])
+					idx = int(key.split(":", 1)[1])
 				except ValueError:
 					return False
+				if idx not in self._auth_field_indices():
+					return False
+				self.focus = idx
 				self.auth_error = ""
 				return True
 			if key.startswith("tab:"):
-				self.auth_mode = key.split(":", 1)[1]
-				nf = 3 if self.auth_mode == "signup" else 2
-				self.focus = min(self.focus, nf - 1)
-				self.auth_error = ""
+				self._set_auth_mode(key.split(":", 1)[1])
 				return True
 			if key == "submit":
 				self._submit_auth()
