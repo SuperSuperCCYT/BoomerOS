@@ -26,7 +26,7 @@ BoomerOS needs an interactive terminal (TTY). A window of at least **72 x 22** c
 | `Ctrl+Q` | Shut down BoomerOS |
 | `Enter` | Unlock the lock screen |
 
-In the Start menu, just start typing to filter apps (it matches the app name or id), use `Up`/`Down` to select, `Enter` to launch, `Backspace` to edit the search, and `Esc` to clear the search or close the menu. Long lists scroll automatically.
+In the Start menu, just start typing to filter apps (it matches the app name or id), use `Up`/`Down` to select, `Enter` to launch, `Backspace` to edit the search, and `Esc` to clear the search or close the menu. Long lists scroll automatically, and you can scroll them with the mouse wheel while the menu is open.
 
 In the Notifications & Calendar panel, `Left`/`Right` show the previous/next month, `T` jumps back to today, `C` clears all notifications and `Esc` closes the panel.
 
@@ -38,14 +38,14 @@ BoomerOS enables SGR mouse reporting while it runs and turns it off again when i
 
 - Click a desktop icon to select it; double-click to open the app. Right-click an icon for Open / New Folder / New Note / Settings.
 - Right-click empty desktop space for New Folder, New Note, Open Terminal, Next Wallpaper and Settings. New Folder creates a folder in the drive root; New Note creates a note in `/Documents` and opens it in Notepad.
-- Click the taskbar **Start** button to open the Start menu, then click an item to launch it. Right-click the empty part of the taskbar for Open Start / Settings.
+- Click the taskbar **Start** button to open the Start menu, then click an item to launch it. When the menu is longer than the screen, scroll it with the mouse wheel. Right-click the empty part of the taskbar for Open Start / Settings.
 - Click a taskbar app button to focus that window (or minimize it if it is already active). Right-click it for Restore / Minimize / Close.
 - Click the clock/notification area at the right end of the taskbar to open or close the Notifications & Calendar panel (it shows a `•N` unread badge when there are new notifications). Right-click it for Notifications & Calendar, Clear notifications and Settings.
 - Notifications appear as toasts above the taskbar for a few seconds and are kept in the panel (up to 50 entries).
 - Drag a window by its title bar to move it. While you drag to the left edge, right edge or top edge of the screen a snap preview appears; release there to snap the window to the left half, right half or maximize it. Double-click the title bar to maximize or restore.
 - Drag the bottom-right corner of a window (three cells) to resize it, down to the app's minimum size. Maximized windows cannot be resized.
 - Click the title bar buttons `─` (minimize), `□` (maximize/restore) and `✕` (close). Right-click the title bar for Restore/Maximize, Minimize, Snap Left, Snap Right and Close.
-- Use the scroll wheel to scroll documents, file lists, Terminal output, Paint canvas, web pages, conversation history and Bit AI chats.
+- Use the scroll wheel to scroll the Start menu, documents, file lists, Terminal output, Paint canvas, web pages, conversation history and Bit AI chats.
 - Click items directly: Calculator keys, Files rows (double-click to open), Notepad to place the cursor, Minesweeper cells (left-click reveals, right-click flags), System buttons, Bit AI fields, tabs, buttons and conversation rows, App Store rows, Download/Open/Edit and 1-5 star rating buttons, Settings fields and buttons, Paint palette/tools/canvas (drag to paint), Browser links/toolbar, Clock tabs/buttons, Task Manager rows/buttons, and the Notifications panel buttons.
 
 ## Preinstalled apps

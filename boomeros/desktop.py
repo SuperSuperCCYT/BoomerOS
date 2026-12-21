@@ -30,6 +30,7 @@ ICON_START_X = 2
 ICON_START_Y = 2
 MENU_W = 30
 MENU_MAX_H = 16
+MENU_WHEEL_STEP = 3
 START_LABEL = " ◆ Start "
 DOUBLE_CLICK_TIME = 0.45
 
@@ -273,6 +274,16 @@ class Desktop:
 		elif pos >= self.menu_scroll + capacity:
 			self.menu_scroll = pos - capacity + 1
 		self.menu_scroll = max(0, min(self.menu_scroll, max_scroll))
+
+	def _scroll_menu(self, delta):
+		"""Scroll the Start menu list by delta rows; return True if it moved."""
+		if not delta or self._menu_max_scroll() <= 0:
+			return False
+		new_scroll = max(0, min(self._menu_max_scroll(), self.menu_scroll + delta))
+		if new_scroll == self.menu_scroll:
+			return False
+		self.menu_scroll = new_scroll
+		return True
 
 	def _set_menu_query(self, query):
 		self.menu_query = str(query)
@@ -1161,6 +1172,18 @@ class Desktop:
 		return False
 
 	def _mouse_wheel(self, mouse):
+		if self.menu_open:
+			if not in_rect(mouse.x, mouse.y, self._start_menu_rect()):
+				return False
+			if mouse.button == "up":
+				delta = -MENU_WHEEL_STEP
+			elif mouse.button == "down":
+				delta = MENU_WHEEL_STEP
+			else:
+				return False
+			if not self._scroll_menu(delta):
+				return False
+			return True
 		win = self._window_at(mouse.x, mouse.y)
 		if win is None or not self._in_interior(win, mouse.x, mouse.y):
 			return False
@@ -1576,7 +1599,7 @@ class Desktop:
 		elif self._menu_max_scroll() > 0:
 			up = "▲" if self.menu_scroll > 0 else " "
 			down = "▼" if self.menu_scroll < self._menu_max_scroll() else " "
-			footer = f"{up}{down} Up/Down  Type  Esc"
+			footer = f"{up}{down} Up/Down Wheel Type Esc"
 			canvas.text(x + 2, footer_y, fit_pad(footer, inner_w - 2, "center"), fg=MUTED, bg=MENU_BG)
 		else:
 			footer = "Up/Down/Click  Type  Esc"
