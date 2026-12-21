@@ -2,12 +2,13 @@ import time
 
 from .config import load_settings
 from .desktop import Desktop
+from .preferences import default_preferences_path
 from .runtime import restart
 
 
 def main():
 	settings = load_settings()
-	desktop = Desktop(settings)
+	desktop = Desktop(settings, prefs_path=default_preferences_path())
 
 	try:
 		action = desktop.run()

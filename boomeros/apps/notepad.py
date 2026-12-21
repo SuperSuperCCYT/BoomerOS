@@ -1,6 +1,7 @@
 import time
 
-from ..terminal import ACCENT, BLACK, DARK, MUTED, PANEL, TEXT, YELLOW
+from ..terminal import ACCENT, BLACK, DARK, DIM, MUTED, PANEL, PANEL_HI, RED, TEXT, WHITE, YELLOW
+from ..vfs import VFSError
 from . import App, fit
 
 
@@ -22,19 +23,49 @@ class NotepadApp(App):
 		self.scroll = 0
 		self.follow = True
 		self.message = ""
+		self._saved_text = ""
+		self._undo = []
+		self._redo = []
+		self.prompt = None
+		self.confirm_close = False
 		self.load_document("/Documents/Welcome.txt")
 
+	@property
+	def vfs(self):
+		return self.desktop.vfs
+
 	def window_title(self):
-		return f"Notepad - {self.path.rsplit('/', 1)[-1]}" if self.path else "Notepad"
+		title = f"Notepad - {self.path.rsplit('/', 1)[-1]}" if self.path else "Notepad"
+		return title + (" *" if self.dirty else "")
 
 	def load_document(self, path):
+		path = self.vfs.normalize(path)
 		self.path = path
-		self.text = self.desktop.vfs.read(path)
+		self.text = self.vfs.read(path)
 		self.cursor = 0
 		self.dirty = False
+		self._saved_text = self.text
+		self._undo = []
+		self._redo = []
+		self.prompt = None
+		self.confirm_close = False
 		self.scroll = 0
 		self.follow = True
 		self.message = "Opened " + path.rsplit("/", 1)[-1]
+
+	def _new_document(self):
+		self.path = None
+		self.text = ""
+		self.cursor = 0
+		self.dirty = False
+		self._saved_text = ""
+		self._undo = []
+		self._redo = []
+		self.prompt = None
+		self.confirm_close = False
+		self.scroll = 0
+		self.follow = True
+		self.message = "New document"
 
 	def _layout(self, width):
 		"""Return (visual_lines, segments, cursor_line, cursor_col)."""
@@ -76,7 +107,179 @@ class NotepadApp(App):
 				cursor_col = se - ss
 		return lines, segments, cursor_line, cursor_col
 
+	# ---------- editing history ----------
+
+	def _push_undo(self):
+		self._undo.append((self.text, self.cursor))
+		if len(self._undo) > 100:
+			self._undo = self._undo[-100:]
+		self._redo = []
+
+	def _replace(self, text, cursor):
+		self._push_undo()
+		self.text = text
+		self.cursor = cursor
+		self.dirty = True
+		self.message = ""
+
+	def undo(self):
+		if not self._undo:
+			self.message = "Nothing to undo"
+			return
+		self._redo.append((self.text, self.cursor))
+		self.text, self.cursor = self._undo.pop()
+		self.dirty = self.text != self._saved_text
+		self.follow = True
+		self.message = "Undone"
+
+	def redo(self):
+		if not self._redo:
+			self.message = "Nothing to redo"
+			return
+		self._undo.append((self.text, self.cursor))
+		self.text, self.cursor = self._redo.pop()
+		self.dirty = self.text != self._saved_text
+		self.follow = True
+		self.message = "Redone"
+
+	# ---------- saving and prompts ----------
+
+	def save(self):
+		if not self.path:
+			return False
+		try:
+			self.desktop.vfs.write(self.path, self.text)
+		except (VFSError, OSError) as error:
+			self.message = str(error) or "Could not save"
+			return False
+		self.dirty = False
+		self._saved_text = self.text
+		self.message = "Saved " + time.strftime("%H:%M:%S")
+		return True
+
+	def _default_dir(self):
+		if self.path and "/" in self.path:
+			return self.vfs.parent(self.path)
+		return "/Documents"
+
+	def _prompt_label(self):
+		if not self.prompt:
+			return ""
+		mode = self.prompt[0]
+		if mode == "find":
+			return "Find: "
+		if mode == "open":
+			return "Open: "
+		if mode == "save_as":
+			return "Save as: "
+		return ""
+
+	def _open_prompt(self, mode, initial=""):
+		self.prompt = (mode, str(initial))
+		self.confirm_close = False
+		self.message = ""
+
+	def _submit_prompt(self):
+		mode, value = self.prompt
+		value = value.strip()
+		self.prompt = None
+		if mode == "find":
+			if not value:
+				self.message = "Find cancelled"
+				return
+			needle = value.casefold()
+			haystack = self.text.casefold()
+			if needle not in haystack:
+				self.message = 'Not found: "%s"' % value
+				return
+			index = haystack.find(needle, min(len(self.text), self.cursor + 1))
+			if index < 0:
+				index = haystack.find(needle)
+			self.cursor = index
+			self.follow = True
+			self.message = 'Found "%s" at %d' % (value, index)
+			return
+		if mode == "open":
+			if not value:
+				self.message = "Open cancelled"
+				return
+			target = self.vfs.resolve(value, self._default_dir())
+			if not self.vfs.exists(target) and "." not in target.rsplit("/", 1)[-1]:
+				if self.vfs.exists(target + ".txt"):
+					target = target + ".txt"
+			if not self.vfs.exists(target):
+				self.message = "File not found: " + value
+				return
+			if self.vfs.is_dir(target):
+				self.message = "That path is a folder: " + value
+				return
+			known = self.window_title()
+			self.load_document(target)
+			self.message = "Opened " + target.rsplit("/", 1)[-1]
+			return
+		if mode == "save_as":
+			if not value:
+				self.message = "Save cancelled"
+				return
+			target = self.vfs.resolve(value, self._default_dir())
+			if self.vfs.is_dir(target) or target == "/":
+				self.message = "That path is a folder."
+				return
+			if "/" not in target.lstrip("/") and target.count("/") == 1 and not value.startswith("/"):
+				target = self.vfs.resolve(value, self._default_dir())
+			old_path = self.path
+			self.path = target
+			if not self.save():
+				self.path = old_path
+				return
+
+	def can_close(self):
+		if not self.dirty:
+			return True
+		self.confirm_close = True
+		self.prompt = None
+		return False
+
+	def _handle_close_confirm(self, key):
+		if key.name == "esc":
+			self.confirm_close = False
+			return None
+		if key.name == "char":
+			ch = key.char.lower()
+			if ch == "s":
+				if not self.path:
+					self.confirm_close = False
+					self._open_prompt("save_as", "/Documents/Untitled.txt")
+					return None
+				if self.save():
+					self.confirm_close = False
+					return "close"
+				self.confirm_close = False
+				return None
+			if ch == "d":
+				self.dirty = False
+				self.confirm_close = False
+				return "close"
+		return None
+
+	def _handle_prompt_key(self, key):
+		mode, value = self.prompt
+		if key.name == "esc":
+			self.prompt = None
+			self.message = ""
+		elif key.name == "enter":
+			self._submit_prompt()
+		elif key.name == "backspace":
+			self.prompt = (mode, value[:-1])
+		elif key.name == "char" and len(value) < 160:
+			self.prompt = (mode, value + key.char)
+		return None
+
+	# ---------- input ----------
+
 	def handle_mouse(self, mouse, x, y, w, h):
+		if self.prompt is not None or self.confirm_close:
+			return False
 		width = max(1, w - 2)
 		editor_h = max(1, h - 2)
 		if mouse.kind == "wheel":
@@ -107,8 +310,35 @@ class NotepadApp(App):
 
 	def handle_key(self, key):
 		name = key.name
+		if self.confirm_close:
+			return self._handle_close_confirm(key)
+		if self.prompt is not None:
+			return self._handle_prompt_key(key)
 		if name == "ctrl+s":
-			self.save()
+			if not self.path:
+				self._open_prompt("save_as", "/Documents/Untitled.txt")
+			else:
+				self.save()
+			return None
+		if name == "ctrl+t":
+			initial = self.path or "/Documents/Untitled.txt"
+			self._open_prompt("save_as", initial)
+			return None
+		if name == "ctrl+o":
+			initial = self._default_dir().rstrip("/") + "/"
+			self._open_prompt("open", initial)
+			return None
+		if name == "ctrl+n":
+			self._new_document()
+			return None
+		if name == "ctrl+f":
+			self._open_prompt("find", "")
+			return None
+		if name == "ctrl+z":
+			self.undo()
+			return None
+		if name == "ctrl+y":
+			self.redo()
 			return None
 
 		self.follow = True
@@ -116,26 +346,18 @@ class NotepadApp(App):
 		lines, segments, cline, ccol = self._layout(width)
 
 		if name == "char":
-			self.text = self.text[:self.cursor] + key.char + self.text[self.cursor:]
-			self.cursor += len(key.char)
-			self.dirty = True
-			self.message = ""
+			self._replace(self.text[:self.cursor] + key.char + self.text[self.cursor:], self.cursor + len(key.char))
+		elif name == "tab":
+			insert = "  "
+			self._replace(self.text[:self.cursor] + insert + self.text[self.cursor:], self.cursor + len(insert))
 		elif name == "enter":
-			self.text = self.text[:self.cursor] + "\n" + self.text[self.cursor:]
-			self.cursor += 1
-			self.dirty = True
-			self.message = ""
+			self._replace(self.text[:self.cursor] + "\n" + self.text[self.cursor:], self.cursor + 1)
 		elif name == "backspace":
 			if self.cursor > 0:
-				self.text = self.text[:self.cursor - 1] + self.text[self.cursor:]
-				self.cursor -= 1
-				self.dirty = True
-				self.message = ""
+				self._replace(self.text[:self.cursor - 1] + self.text[self.cursor:], self.cursor - 1)
 		elif name == "delete":
 			if self.cursor < len(self.text):
-				self.text = self.text[:self.cursor] + self.text[self.cursor + 1:]
-				self.dirty = True
-				self.message = ""
+				self._replace(self.text[:self.cursor] + self.text[self.cursor + 1:], self.cursor)
 		elif name == "left":
 			self.cursor = max(0, self.cursor - 1)
 		elif name == "right":
@@ -154,15 +376,20 @@ class NotepadApp(App):
 		elif name == "end":
 			ss, se = segments[cline]
 			self.cursor = se
+		elif name == "pgup":
+			self.cursor = self._page_cursor(segments, cline, -max(1, getattr(self, "_last_editor_h", 10)))
+		elif name == "pgdn":
+			self.cursor = self._page_cursor(segments, cline, max(1, getattr(self, "_last_editor_h", 10)))
 		return None
 
-	def save(self):
-		if not self.path:
-			self.message = "No file path"
-			return
-		self.desktop.vfs.write(self.path, self.text)
-		self.dirty = False
-		self.message = "Saved " + time.strftime("%H:%M:%S")
+	def _page_cursor(self, segments, cline, delta):
+		target = max(0, min(len(segments) - 1, cline + delta))
+		width = max(1, getattr(self, "_last_width", 60))
+		_lines, _segments, _cl, ccol = self._layout(width)
+		ss, se = segments[target]
+		return ss + min(ccol, se - ss)
+
+	# ---------- rendering ----------
 
 	def render(self, canvas, x, y, w, h, active):
 		if w < 10 or h < 3:
@@ -178,6 +405,7 @@ class NotepadApp(App):
 		editor_top = y + 1
 		footer_h = 1
 		editor_h = max(1, h - 1 - footer_h)
+		self._last_editor_h = editor_h
 		width = max(1, w - 2)
 		lines, segments, cline, ccol = self._layout(width)
 
@@ -204,5 +432,30 @@ class NotepadApp(App):
 
 		footer_y = y + h - 1
 		canvas.fill(x, footer_y, w, 1, " ", bg=PANEL)
-		status = self.message if self.message else "Ctrl+S Save  Click/Arrows Move  Enter New line  Wheel Scroll"
-		canvas.text(x + 1, footer_y, fit(status, w - 2), fg=MUTED, bg=PANEL)
+		if self.confirm_close:
+			canvas.fill(x, footer_y, w, 1, " ", bg=PANEL_HI)
+			canvas.text(
+				x + 1, footer_y,
+				fit("Unsaved changes:  s Save   d Discard   Esc Cancel", w - 2),
+				fg=YELLOW, bg=PANEL_HI, bold=True,
+			)
+			return
+		if self.prompt is not None:
+			mode, value = self.prompt
+			label = self._prompt_label()
+			canvas.text(x + 1, footer_y, label, fg=ACCENT, bg=PANEL, bold=True)
+			room = max(1, w - 2 - len(label))
+			shown = value
+			if len(shown) > room - 1:
+				shown = shown[-(room - 1):]
+			canvas.fill(x + 1 + len(label), footer_y, room, 1, " ", bg=PANEL_HI)
+			canvas.text(x + 1 + len(label), footer_y, shown + "█", fg=WHITE, bg=PANEL_HI, bold=True, max_width=room)
+			return
+		if self.message:
+			status = self.message
+			fg = RED if self.message.startswith(("File not found", "That path", "Not found", "Could not", "The folder")) else MUTED
+		else:
+			state = "Modified" if self.dirty else "Saved"
+			status = f"Ln {cline + 1}, Col {ccol + 1}  {state}  Ctrl+S Save  Ctrl+F Find  Ctrl+Z Undo"
+			fg = MUTED
+		canvas.text(x + 1, footer_y, fit(status, w - 2), fg=fg, bg=PANEL)

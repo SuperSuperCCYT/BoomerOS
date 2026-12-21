@@ -93,6 +93,11 @@ from .system import SystemApp        # noqa: E402
 from .bit_ai import BitAiApp         # noqa: E402
 from .app_store import AppStoreApp   # noqa: E402
 from .app_maker import AppMakerApp   # noqa: E402
+from .settings import SettingsApp     # noqa: E402
+from .paint import PaintApp           # noqa: E402
+from .browser import BrowserApp       # noqa: E402
+from .clock import ClockApp           # noqa: E402
+from .taskmgr import TaskManagerApp   # noqa: E402
 from .app_editor import AppEditorApp  # noqa: E402
 from .user_app import UserApp, make_user_app_class  # noqa: E402
 
@@ -106,6 +111,11 @@ APPS = [
 	BitAiApp,
 	AppStoreApp,
 	AppMakerApp,
+	SettingsApp,
+	PaintApp,
+	BrowserApp,
+	ClockApp,
+	TaskManagerApp,
 ]
 
 APPS_BY_ID = {cls.app_id: cls for cls in APPS}
@@ -115,6 +125,11 @@ ALIASES = {
 	"maker": "app_maker",
 	"editor": "app_editor",
 	"code_editor": "app_editor",
+	"task_manager": "taskmgr",
+	"taskmanager": "taskmgr",
+	"tasks": "taskmgr",
+	"preferences": "settings",
+	"web": "browser",
 }
 
 

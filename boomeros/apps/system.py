@@ -1,6 +1,7 @@
 import time
 
 from ..terminal import ACCENT, DARK, DIM, MUTED, PANEL, PURPLE, TEXT, YELLOW
+from ..vfs import format_size
 from . import App, fit
 
 
@@ -74,15 +75,20 @@ class SystemApp(App):
 		bottom = y + h - 2
 		uptime = format_uptime(time.monotonic() - self.desktop.start_time)
 		open_count = sum(1 for win in self.desktop.windows if not win.minimized)
+		vfs = self.desktop.vfs
+		storage = "%d files, %d folders, %s" % (
+			vfs.file_count(), vfs.dir_count(), format_size(vfs.total_size()),
+		)
 		info = [
 			("Version", version),
 			("Edition", "Desktop Edition"),
 			("Creator", "FishFeel Studios/SuperSuperCCYT"),
-			("User", "guest"),
+			("User", self.desktop.prefs.username),
+			("Host", self.desktop.prefs.hostname),
 			("Uptime", uptime),
 			("Display", f"{self.desktop.width} x {self.desktop.height} characters"),
 			("Windows", str(open_count)),
-			("Storage", f"{len(self.desktop.vfs.files)} files on BoomerOS Drive"),
+			("Storage", storage),
 		]
 		label_w = 10
 		for label, value in info:
@@ -100,8 +106,8 @@ class SystemApp(App):
 		shortcuts = [
 			"F1  Start menu       F6  Switch windows",
 			"F2  Maximize         F3  Minimize window",
-			"F4  Close window     Ctrl+Q  Shut down",
-			"Mouse: click buttons, drag, scroll wheel",
+			"F4  Close window     F7  Notifications",
+			"Ctrl+Q  Shut down    Right-click  Context menu",
 		]
 		for line in shortcuts:
 			if row >= bottom:

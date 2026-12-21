@@ -53,14 +53,20 @@ class AsyncApp(App):
 			self._closed = True
 
 	def _drain(self):
+		processed = False
 		while True:
 			with self._lock:
 				if not self._inbox:
-					return
+					return processed
 				items = self._inbox
 				self._inbox = []
+			processed = True
 			for kind, args in items:
 				self._handle_message(kind, args)
+
+	def tick(self):
+		"""Called by the desktop while tick_interval() is active."""
+		return self._drain()
 
 	def _handle_message(self, kind, args):
 		pass
