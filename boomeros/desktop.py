@@ -1101,9 +1101,21 @@ class Desktop:
 			self.toggle_maximize(win)
 			return
 		self._last_title_click = (win, now)
-		if not win.maximized:
-			self._drag = (win, mx - win.x, my - win.y)
-			self._drag_origin = (win.x, win.y)
+		self._begin_window_drag(win, mx, my)
+
+	def _begin_window_drag(self, win, mx, my):
+		"""Arm a click-hold-move drag for win from pointer cell (mx, my)."""
+		self._drag = None
+		self._drag_origin = None
+		self._snap_preview = None
+		if win.maximized or win not in self.windows or not self._in_window_chrome(win, mx, my):
+			return False
+		self._drag = (win, mx - win.x, my - win.y)
+		self._drag_origin = (win.x, win.y)
+		return True
+
+	def _in_window_chrome(self, win, mx, my):
+		return (win.x <= mx < win.x + win.w and win.y <= my < win.y + win.h)
 
 	def _drag_window(self, mouse):
 		if self._drag is None or mouse.button != "left":
@@ -1126,11 +1138,12 @@ class Desktop:
 				side = "right"
 			elif mouse.y <= 0:
 				side = "max"
+		old_side = self._snap_preview
 		self._snap_preview = side
 		if (nx, ny) != (win.x, win.y):
 			win.x, win.y = nx, ny
 			return True
-		return False
+		return side != old_side
 
 	def _resize_window(self, mouse):
 		if self._resize is None or mouse.button != "left":
@@ -1209,6 +1222,7 @@ class Desktop:
 				return bool(self._dispatch_mouse(win, mouse))
 			return False
 		if kind == "release":
+			changed = False
 			if self._drag is not None:
 				side = self._snap_preview
 				win = self._drag[0]
@@ -1217,18 +1231,15 @@ class Desktop:
 				self._snap_preview = None
 				if side and win in self.windows:
 					self.snap_window(win, side)
-					return True
-				return False
+					changed = True
 			if self._resize is not None:
 				self._resize = None
-				return False
 			if self._mouse_grab is not None:
 				win = self._mouse_grab
 				self._mouse_grab = None
-				if win in self.windows:
-					return bool(self._dispatch_mouse(win, mouse))
-				return False
-			return False
+				if win in self.windows and self._dispatch_mouse(win, mouse):
+					changed = True
+			return changed
 		if kind == "move":
 			return self._mouse_move(mouse)
 		if kind == "wheel":
@@ -1338,7 +1349,11 @@ class Desktop:
 			if self._in_interior(win, mx, my):
 				self.focus_window(win)
 				self._mouse_grab = win
-				self._dispatch_mouse(win, mouse)
+				result = self._dispatch_mouse(win, mouse)
+				# Click-and-hold anywhere the app did not claim (blank page
+				# text, margins, empty rows) also grabs and moves the window.
+				if not result:
+					self._begin_window_drag(win, mx, my)
 				return True
 			self.focus_window(win)
 			self._last_title_click = None
@@ -1347,6 +1362,9 @@ class Desktop:
 				self._drag = None
 				self._drag_origin = None
 				self._snap_preview = None
+			else:
+				# The outer frame works as a grab handle too.
+				self._begin_window_drag(win, mx, my)
 			return True
 
 		index = self._icon_at(mx, my)
