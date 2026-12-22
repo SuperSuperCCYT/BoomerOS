@@ -6,6 +6,7 @@ built-in ``boomer://`` pages that work without a network connection.
 """
 
 import posixpath
+import re
 import socket
 import ssl
 import urllib.error
@@ -19,11 +20,15 @@ from ..terminal import (
 )
 from . import fit, wrap_text, draw_scrollbar
 from .async_base import AsyncApp
+from ..webdom import BrowserSession, extract_script_sources, page_has_scripts
 
 USER_AGENT = "BoomerOS/2.0.0"
 MAX_BYTES = 500_000
 MAX_BLOCKS = 400
+MAX_SCRIPT_FILES = 12
+MAX_SCRIPT_BYTES = 250_000
 REQUEST_TIMEOUT = 8
+_CONTROL_KINDS = {"input", "textarea", "select", "checkbox", "radio", "button"}
 HOME_URL = "boomer://home"
 NAV_BACK = (1, 4)
 NAV_FORWARD = (5, 8)
@@ -253,6 +258,16 @@ class BrowserApp(AsyncApp):
 		self._hits = []
 		self._ox = 0
 		self._oy = 0
+		self._session = None
+		self._js_request_seq = 0
+		self._storage = {}
+		self.console_entries = []
+		self.js_errors = []
+		self.js_dialogs = []
+		self.controls = []
+		self.block_owners = []
+		self._line_owners = []
+		self._line_controls = []
 		self._navigate(HOME_URL)
 
 	@property
@@ -264,9 +279,75 @@ class BrowserApp(AsyncApp):
 		return "Browser - " + name
 
 	def on_close(self):
+		self._close_session()
 		self._request_seq += 1
 		self.loading = False
 		super().on_close()
+
+	# ---------- page scripts and DOM sessions ----------
+
+	def _close_session(self):
+		session = getattr(self, "_session", None)
+		if session is not None:
+			try:
+				session.close()
+			except Exception:
+				pass
+		self._session = None
+		self._line_owners = []
+		self._line_controls = []
+		self._lines_stale = True
+
+	def _sync_session(self):
+		session = getattr(self, "_session", None)
+		if session is not None and not session.closed and session.dirty:
+			try:
+				session.sync_to_browser()
+			except Exception:
+				pass
+			return True
+		return False
+
+	def _next_js_request_id(self):
+		self._js_request_seq += 1
+		return self._js_request_seq
+
+	def _storage_for(self, kind, origin):
+		key = (str(kind), str(origin))
+		store = self._storage.get(key)
+		if store is None:
+			store = {}
+			self._storage[key] = store
+		return store
+
+	def _js_navigate(self, url, replace=False):
+		if self._closed:
+			return False
+		normalized = self._normalize_url(url)
+		if not normalized:
+			self.status = "That doesn't look like a web address."
+			return False
+		if replace and 0 <= self.index < len(self.history):
+			self.history[self.index] = normalized
+			return self._navigate(normalized, push=False)
+		return self._navigate(normalized, push=True)
+
+	def _go_to_index(self, target):
+		if target < 0 or target >= len(self.history):
+			return False
+		session = getattr(self, "_session", None)
+		if session is not None and not session.closed and target in session.history_entries:
+			if target == self.index:
+				return True
+			try:
+				session.traverse_to(target)
+			except Exception:
+				return False
+			self._sync_session()
+			self._lines_stale = True
+			return True
+		self.index = target
+		return self._navigate(self.history[target], push=False)
 
 	# ---------- pages ----------
 
@@ -311,6 +392,7 @@ class BrowserApp(AsyncApp):
 				("p", "Ctrl+L opens the address bar. Type a web address such as example.com and press Enter to go there.", None),
 				("p", "B or Ctrl+Left goes back, F goes forward, R or Ctrl+R reloads the page and H jumps home. Tab cycles through links and Enter opens the selected link.", None),
 				("p", "Use the mouse wheel, PgUp or PgDn to scroll. Click any link in the page to follow it. Esc stops a slow load.", None),
+				("p", "Pages with JavaScript run in a built-in engine: click page controls or Tab/Enter to them, type in text fields (Enter submits a form), toggle checkboxes and change selects. Scripts can update the page, use timers, fetch/XHR, cookies and localStorage, and push same-page history entries that B and F traverse.", None),
 				("p", "boomer://home, boomer://about, boomer://help and boomer://bookmarks are built in and always work offline.", None),
 				("link", "BoomerOS home", "boomer://home"),
 			]
@@ -372,14 +454,44 @@ class BrowserApp(AsyncApp):
 		))
 
 	def _apply_page(self, page):
+		self._close_session()
 		self.page = page
 		self.title = page.get("title") or self.url
 		self.blocks = list(page.get("blocks") or [])
 		self.links = list(page.get("links") or [])
+		self.controls = list(page.get("controls") or [])
+		self.block_owners = list(page.get("block_owners") or [])
 		self.selected_link = None
 		self.scroll = 0
 		self.offline = False
 		self._lines_stale = True
+		html_text = page.get("html")
+		if html_text is not None:
+			scripts = page.get("scripts") or {}
+			base_url = page.get("final_url") or page.get("url") or self.url
+			try:
+				session = BrowserSession(self, html_text, base_url, scripts)
+			except Exception as error:
+				self.js_error("Could not start page scripts: %s" % error)
+				return
+			self._session = session
+			try:
+				session.start()
+			except Exception as error:
+				self.js_error("Page script failed: %s" % error)
+			if self._session is session and not session.closed:
+				try:
+					session.sync_to_browser()
+				except Exception:
+					pass
+				self._lines_stale = True
+
+	def js_error(self, text):
+		text = str(text)
+		self.js_errors.append(text)
+		if len(self.js_errors) > 50:
+			del self.js_errors[:-50]
+		self.status = "JS: " + text[:180]
 
 	def _navigate(self, raw_url, push=True, reload=False):
 		url = self._normalize_url(raw_url)
@@ -391,6 +503,7 @@ class BrowserApp(AsyncApp):
 				self.history = self.history[: self.index + 1]
 				self.history.append(url)
 				self.index = len(self.history) - 1
+		self._close_session()
 		self.url = url
 		self.selected_link = None
 		self.scroll = 0
@@ -420,15 +533,37 @@ class BrowserApp(AsyncApp):
 		if self.index <= 0:
 			self.status = "No earlier page in history."
 			return False
-		self.index -= 1
-		return self._navigate(self.history[self.index], push=False)
+		target = self.index - 1
+		session = getattr(self, "_session", None)
+		if session is not None and not session.closed and target in session.history_entries:
+			try:
+				if session.traverse_to(target):
+					self._sync_session()
+					self.selected_link = None
+					self._lines_stale = True
+					return True
+			except Exception:
+				pass
+		self.index = target
+		return self._navigate(self.history[target], push=False)
 
 	def _go_forward(self):
 		if self.index + 1 >= len(self.history):
 			self.status = "No newer page in history."
 			return False
-		self.index += 1
-		return self._navigate(self.history[self.index], push=False)
+		target = self.index + 1
+		session = getattr(self, "_session", None)
+		if session is not None and not session.closed and target in session.history_entries:
+			try:
+				if session.traverse_to(target):
+					self._sync_session()
+					self.selected_link = None
+					self._lines_stale = True
+					return True
+			except Exception:
+				pass
+		self.index = target
+		return self._navigate(self.history[target], push=False)
 
 	def _reload(self):
 		if not self.url:
@@ -488,9 +623,159 @@ class BrowserApp(AsyncApp):
 			page = parse_html(html_text, final_url or url)
 			page["url"] = url
 			page["final_url"] = final_url or url
+			if page_has_scripts(html_text):
+				page["html"] = str(html_text or "")
+				try:
+					page["scripts"] = self._prefetch_scripts(html_text, final_url or url)
+				except Exception:
+					page["scripts"] = {}
 			self._post("fetched", seq, url, page, "")
 		except Exception as error:
 			self._post("fetched", seq, url, None, friendly_error(error))
+
+	def _http_get_resource(self, url):
+		safe_url = urllib.parse.quote(url, safe=":/?#[]@!$&'()*+,;=%~")
+		request = urllib.request.Request(safe_url, headers={
+			"User-Agent": USER_AGENT,
+			"Accept": "*/*",
+		})
+		with urllib.request.urlopen(request, timeout=REQUEST_TIMEOUT) as response:
+			headers = getattr(response, "headers", None)
+			raw = response.read(MAX_SCRIPT_BYTES + 1)
+			if len(raw) > MAX_SCRIPT_BYTES:
+				raw = raw[:MAX_SCRIPT_BYTES]
+			charset = (headers.get_content_charset() if headers is not None else None) or "utf-8"
+			try:
+				text = raw.decode(charset, "replace")
+			except LookupError:
+				text = raw.decode("utf-8", "replace")
+			return text, response.geturl() or url
+
+	def _prefetch_scripts(self, html_text, base_url):
+		scripts = {}
+		try:
+			sources = extract_script_sources(html_text, base_url)
+		except Exception:
+			sources = []
+		total = 0
+		for source in sources:
+			if len(scripts) >= MAX_SCRIPT_FILES:
+				break
+			try:
+				text, _final_url = self._http_get_resource(source)
+			except Exception:
+				continue
+			text = str(text or "")
+			if len(text) > MAX_SCRIPT_BYTES:
+				text = text[:MAX_SCRIPT_BYTES]
+			if total + len(text) > MAX_SCRIPT_BYTES * 2:
+				break
+			scripts[source] = text
+			total += len(text)
+		return scripts
+
+	def _http_fetch_result(self, url, method="GET", headers=None, body=None):
+		safe_url = urllib.parse.quote(str(url), safe=":/?#[]@!$&'()*+,;=%~")
+		method = str(method or "GET").upper()
+		req_headers = {"User-Agent": USER_AGENT, "Accept": "*/*"}
+		if isinstance(headers, dict):
+			for key, value in headers.items():
+				if key is None:
+					continue
+				name = str(key)
+				if name.lower() in ("connection", "content-length", "host"):
+					continue
+				req_headers[name] = str(value)
+		data = None
+		if body is not None and method not in ("GET", "HEAD"):
+			if isinstance(body, bytes):
+				data = body
+			else:
+				data = str(body).encode("utf-8", "replace")
+		if data is not None and not any(key.lower() == "content-type" for key in req_headers):
+			req_headers["Content-Type"] = "text/plain;charset=UTF-8"
+		request = urllib.request.Request(safe_url, data=data, headers=req_headers, method=method)
+		try:
+			response = urllib.request.urlopen(request, timeout=REQUEST_TIMEOUT)
+		except urllib.error.HTTPError as error:
+			response = error
+		try:
+			status = int(getattr(response, "status", None) or getattr(response, "code", 200) or 200)
+			reason = getattr(response, "reason", "") or ""
+			resp_headers = getattr(response, "headers", None)
+			header_map = {}
+			charset = None
+			if resp_headers is not None:
+				try:
+					charset = resp_headers.get_content_charset()
+				except Exception:
+					charset = None
+				try:
+					items = resp_headers.items()
+				except Exception:
+					items = []
+				for key, value in items:
+					name = str(key).lower()
+					value = str(value)
+					header_map[name] = (header_map[name] + ", " + value) if name in header_map else value
+			raw = response.read(MAX_BYTES + 1)
+			if len(raw) > MAX_BYTES:
+				raw = raw[:MAX_BYTES]
+			if not charset:
+				match = re.search(r"charset=([^\s;]+)", header_map.get("content-type", ""), re.I)
+				if match:
+					charset = match.group(1).strip("\"'")
+			try:
+				text = raw.decode(charset or "utf-8", "replace")
+			except LookupError:
+				text = raw.decode("utf-8", "replace")
+			final_url = None
+			try:
+				if hasattr(response, "geturl"):
+					final_url = response.geturl()
+			except Exception:
+				final_url = None
+			if not final_url:
+				final_url = getattr(response, "url", None) or url
+			return {
+				"status": status,
+				"status_text": str(reason),
+				"headers": header_map,
+				"body": text,
+				"url": final_url,
+			}
+		finally:
+			try:
+				response.close()
+			except Exception:
+				pass
+
+	def _perform_fetch_request(self, url, method="GET", headers=None, body=None):
+		"""Synchronous transport hook used by synchronous XMLHttpRequest."""
+		if str(url or "").lower().startswith("boomer://"):
+			session = getattr(self, "_session", None)
+			if session is not None and not session.closed:
+				try:
+					result = session._boomer_fetch_result(url)
+				except Exception:
+					result = None
+				if result is not None:
+					return result
+		return self._http_fetch_result(url, method, headers, body)
+
+	def _worker_js_fetch(self, req_id, url, method="GET", headers=None, body=None):
+		try:
+			result = self._http_fetch_result(url, method, headers, body)
+			self._post("js_fetch_done", req_id, result, "")
+		except Exception as error:
+			self._post("js_fetch_done", req_id, None, friendly_error(error))
+
+	def _worker_js_script(self, req_id, url):
+		try:
+			text, _final_url = self._http_get_resource(url)
+			self._post("js_script_done", req_id, text, "")
+		except Exception as error:
+			self._post("js_script_done", req_id, "", friendly_error(error))
 
 	def _handle_message(self, kind, args):
 		if kind == "fetched":
@@ -522,6 +807,31 @@ class BrowserApp(AsyncApp):
 				canonical["final_url"] = final_url
 				self.cache[final_url] = canonical
 			self._apply_page(page)
+		elif kind == "js_fetch_done":
+			if len(args) >= 3:
+				req_id, result, error = args[0], args[1], args[2]
+			else:
+				req_id, result, error = (args + (None, None, ""))[:3]
+			session = getattr(self, "_session", None)
+			if session is not None and not session.closed:
+				info = session.pending_requests.get(req_id)
+				if info is not None:
+					if info.get("kind") == "xhr":
+						session.complete_xhr(req_id, result, error)
+					elif info.get("kind") == "fetch":
+						session.complete_fetch(req_id, result, error)
+				if self._session is session and not session.closed:
+					self._sync_session()
+		elif kind == "js_script_done":
+			if len(args) >= 3:
+				req_id, text, error = args[0], args[1], args[2]
+			else:
+				req_id, text, error = (args + (None, "", ""))[:3]
+			session = getattr(self, "_session", None)
+			if session is not None and not session.closed:
+				session.complete_script(req_id, text, error)
+				if self._session is session and not session.closed:
+					self._sync_session()
 		elif kind == "worker_error":
 			self.loading = False
 			self._load_url = None
@@ -529,6 +839,19 @@ class BrowserApp(AsyncApp):
 
 	def tick(self):
 		changed = self._drain()
+		session = getattr(self, "_session", None)
+		if session is not None and not session.closed:
+			try:
+				if session.pump():
+					changed = True
+			except Exception:
+				pass
+			if self._session is session and not session.closed and session.dirty:
+				try:
+					if session.sync_to_browser():
+						changed = True
+				except Exception:
+					pass
 		return bool(changed) or self.loading
 
 	def tick_interval(self):
@@ -537,6 +860,16 @@ class BrowserApp(AsyncApp):
 			return interval
 		if self.loading:
 			return 0.05
+		session = getattr(self, "_session", None)
+		if session is not None and not session.closed:
+			try:
+				if session.has_pending_work():
+					delay = session.next_timer_delay()
+					if delay is None or delay > 0.05 or delay <= 0:
+						return 0.05
+					return max(0.01, min(0.05, delay))
+			except Exception:
+				pass
 		return None
 
 	# ---------- address bar ----------
@@ -565,31 +898,72 @@ class BrowserApp(AsyncApp):
 			self._last_w = max(12, w)
 		if view_h is not None:
 			self._last_view_h = max(1, view_h)
+		self._sync_session()
 		content_w = max(8, self._last_w - 3)
 		lines = []
+		line_owners = []
+		line_controls = []
 		link_index = 0
-		for kind, text, href in self.blocks:
-			if kind == "link" and href:
+		blocks = self.blocks
+		owners = self.block_owners if len(self.block_owners) == len(blocks) else []
+		session = getattr(self, "_session", None)
+		if session is not None and session.closed:
+			session = None
+		for block_index, (kind, text, href) in enumerate(blocks):
+			owner = owners[block_index] if owners else None
+			if kind in _CONTROL_KINDS:
+				control_index = href if isinstance(href, int) else None
+				display = text
+				if session is not None and control_index is not None and 0 <= control_index < len(session.controls):
+					try:
+						display = session.control_line_text(session.controls[control_index])
+					except Exception:
+						display = text
+				parts = wrap_text(display, max(4, content_w - 2)) or [""]
+				for part in parts:
+					lines.append((part, "control", None))
+					line_owners.append(owner)
+					line_controls.append(control_index)
+				lines.append(("", "gap", None))
+				line_owners.append(None)
+				line_controls.append(None)
+			elif kind == "link" and href:
 				for i, part in enumerate(wrap_text(text, max(4, content_w - 2))):
 					prefix = "→ " if i == 0 else "  "
 					lines.append((prefix + part, "link", link_index))
+					line_owners.append(owner)
+					line_controls.append(None)
 				link_index += 1
 			elif kind == "h":
 				for i, part in enumerate(wrap_text(text, max(4, content_w - 2))):
 					prefix = "▌ " if i == 0 else "  "
 					lines.append((prefix + part, "h", None))
+					line_owners.append(owner)
+					line_controls.append(None)
 				lines.append(("", "gap", None))
+				line_owners.append(None)
+				line_controls.append(None)
 			elif kind == "li":
 				for i, part in enumerate(wrap_text(text, max(4, content_w - 4))):
 					prefix = "  • " if i == 0 else "    "
 					lines.append((prefix + part, "li", None))
+					line_owners.append(owner)
+					line_controls.append(None)
 			else:
 				for part in wrap_text(text, content_w):
 					lines.append((part, "p", None))
+					line_owners.append(owner)
+					line_controls.append(None)
 				lines.append(("", "gap", None))
+				line_owners.append(None)
+				line_controls.append(None)
 		while lines and lines[-1][1] == "gap":
 			lines.pop()
+			line_owners.pop()
+			line_controls.pop()
 		self._last_lines = lines
+		self._line_owners = line_owners
+		self._line_controls = line_controls
 		self._lines_stale = False
 		self._clamp_scroll()
 		return lines
@@ -672,9 +1046,24 @@ class BrowserApp(AsyncApp):
 			return None
 		if name == "ctrl+l":
 			self._begin_address()
-		elif name in ("ctrl+r", "f5"):
+			return None
+		if name in ("ctrl+r", "f5"):
 			self._reload()
-		elif name == "esc":
+			return None
+		session = getattr(self, "_session", None)
+		if session is not None and not session.closed:
+			try:
+				handled = session.handle_key(key)
+			except Exception:
+				handled = False
+			navigated = getattr(self, "_session", None) is not session
+			if not navigated and not session.closed:
+				if session.dirty:
+					self._sync_session()
+				self._lines_stale = True
+			if handled or navigated:
+				return None
+		if name == "esc":
 			if not self._stop_loading():
 				if self.error:
 					self.error = ""
@@ -712,9 +1101,64 @@ class BrowserApp(AsyncApp):
 				self.scroll = self._max_scroll()
 		return None
 
+	def _content_line_at(self, y):
+		view_h = max(1, self._last_h - 3) if hasattr(self, "_last_h") else self._last_view_h
+		if 2 <= y < 2 + view_h:
+			return self.scroll + (y - 2)
+		return None
+
+	def _click_target_at(self, y):
+		line_no = self._content_line_at(y)
+		if line_no is None:
+			return None
+		self._ensure_lines()
+		owners = getattr(self, "_line_owners", [])
+		controls = getattr(self, "_line_controls", [])
+		owner = owners[line_no] if 0 <= line_no < len(owners) else None
+		control_index = controls[line_no] if 0 <= line_no < len(controls) else None
+		session = getattr(self, "_session", None)
+		if session is not None and not session.closed and control_index is not None:
+			if 0 <= control_index < len(session.controls):
+				element = session.controls[control_index].get("element")
+				if element is not None:
+					return element
+		return owner
+
+	def _dispatch_wheel(self, session, mouse, x, y):
+		target = self._click_target_at(y)
+		if target is None:
+			target = session.document.get_body() or session.document
+		event = session.create_event("wheelevent", "wheel")
+		delta = 0
+		if mouse.button == "up":
+			delta = -120
+		elif mouse.button == "down":
+			delta = 120
+		event.props.update({
+			"bubbles": True, "cancelable": True, "composed": True,
+			"deltaX": 0, "deltaY": delta, "deltaZ": 0, "deltaMode": 0,
+			"clientX": int(x) * 8, "clientY": max(0, int(y)) * 16,
+			"screenX": int(x) * 8, "screenY": max(0, int(y)) * 16,
+			"button": 0, "buttons": 0, "ctrlKey": False, "shiftKey": False,
+			"altKey": False, "metaKey": False, "view": session.rt.global_object,
+		})
+		session.dispatch_event(target, event, trusted=True)
+		if getattr(self, "_session", None) is session and not session.closed:
+			if session.dirty:
+				self._sync_session()
+			self._lines_stale = True
+		return bool(event.props.get("defaultPrevented"))
+
 	def handle_mouse(self, mouse, x, y, w, h):
 		self._drain()
 		if mouse.kind == "wheel":
+			session = getattr(self, "_session", None)
+			if session is not None and not session.closed:
+				try:
+					if self._dispatch_wheel(session, mouse, x, y):
+						return True
+				except Exception:
+					pass
 			if mouse.button == "up":
 				return self._scroll_by(-3)
 			if mouse.button == "down":
@@ -739,10 +1183,21 @@ class BrowserApp(AsyncApp):
 				self._begin_address()
 				return True
 			return False
-		view_h = max(1, self._last_h - 3) if hasattr(self, "_last_h") else self._last_view_h
-		if 2 <= y < 2 + view_h:
+		line_no = self._content_line_at(y)
+		if line_no is not None:
+			session = getattr(self, "_session", None)
+			if session is not None and not session.closed:
+				target = self._click_target_at(y)
+				if target is None:
+					target = session.document.get_body() or session.document
+				session.mouse_activate(target, x, y)
+				if getattr(self, "_session", None) is session and not session.closed:
+					if session.dirty:
+						self._sync_session()
+					self._lines_stale = True
+				return True
 			self._ensure_lines()
-			return self._click_line(self.scroll + (y - 2))
+			return self._click_line(line_no)
 		return False
 
 	# ---------- rendering ----------
@@ -828,6 +1283,19 @@ class BrowserApp(AsyncApp):
 				canvas.text(x + 1, ty, fit(text, w - 3), fg=WHITE, bg=DARK, bold=True)
 			elif style == "li":
 				canvas.text(x + 1, ty, fit(text, w - 3), fg=TEXT, bg=DARK)
+			elif style == "control":
+				focused = False
+				session = getattr(self, "_session", None)
+				control_idx = self._line_controls[number] if number < len(self._line_controls) else None
+				if session is not None and not session.closed and control_idx is not None:
+					if 0 <= control_idx < len(session.controls):
+						element = session.controls[control_idx].get("element")
+						focused = element is not None and element is session.active_element
+				bg = PANEL_HI if focused else DARK
+				fg = WHITE if focused else TEXT
+				if focused:
+					canvas.fill(x + 1, ty, max(0, w - 2), 1, " ", bg=bg)
+				canvas.text(x + 1, ty, fit(text, w - 3), fg=fg, bg=bg, bold=focused)
 			else:
 				canvas.text(x + 1, ty, fit(text, w - 3), fg=TEXT, bg=DARK)
 		if len(lines) > view_h:

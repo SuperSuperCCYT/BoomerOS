@@ -347,6 +347,30 @@ class Desktop:
 		self.focus_window(win)
 		return True
 
+	def uninstall_store_app(self, app_id):
+		"""Remove an installed App Store app from this system only."""
+		store = getattr(self, "store", None)
+		if store is None or not str(app_id or "").strip():
+			return False
+		try:
+			if not store.is_installed(app_id):
+				self.notify("Not installed", "That app is not installed on this system.")
+				return False
+			entry = store.installed_entry(app_id) if hasattr(store, "installed_entry") else None
+			name = str((entry or {}).get("name") or app_id)
+			if not store.uninstall(app_id):
+				self.notify("Uninstall failed", "That app could not be removed from this system.")
+				return False
+		except Exception as error:
+			self.notify("Uninstall failed", str(error) or "That app could not be removed.")
+			return False
+		for win in list(self.windows):
+			if getattr(getattr(win, "app", None), "app_id", None) == app_id:
+				self.close_window(win, force=True)
+		self.refresh_registry()
+		self.notify("App uninstalled", f'Uninstalled "{name}" from this system. It is still in the App Store.')
+		return True
+
 	def open_document(self, path):
 		notepad_win = None
 		for win in self.windows:
@@ -776,14 +800,27 @@ class Desktop:
 			self.active = None
 			self.selected_icon = index
 			app_id = self.registry[index].app_id
-			return self.show_context_menu(mx, my, [
+			items = [
 				("Open", lambda a=app_id: self.open_app(a)),
 				"-",
+			]
+			store = getattr(self, "store", None)
+			is_store_app = False
+			if store is not None and callable(getattr(store, "is_installed", None)):
+				try:
+					is_store_app = bool(store.is_installed(app_id))
+				except Exception:
+					is_store_app = False
+			if is_store_app:
+				items.append(("Uninstall", lambda a=app_id: self.uninstall_store_app(a)))
+				items.append("-")
+			items += [
 				("New Folder", self.desktop_new_folder),
 				("New Note", self.desktop_new_note),
 				"-",
 				("Settings", lambda: self.open_app("settings")),
-			])
+			]
+			return self.show_context_menu(mx, my, items)
 		return self.show_context_menu(mx, my, [
 			("New Folder", self.desktop_new_folder),
 			("New Note", self.desktop_new_note),

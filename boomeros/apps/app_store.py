@@ -294,6 +294,54 @@ class AppStoreApp(AsyncApp):
 			return
 		self._open_app_id(entry["id"])
 
+	def _uninstall(self, app_id=None):
+		"""Remove an installed app from this system only (never from the App Store)."""
+		if self.busy:
+			return False
+		entry = None
+		if app_id is not None:
+			index = self._find_index(app_id)
+			if index is not None:
+				self.selected = index
+				entry = self.apps[index]
+			else:
+				entry = self.store.installed_entry(app_id)
+		else:
+			entry = self._selected_app()
+		if entry is None:
+			return False
+		target_id = entry.get("id") or app_id
+		if not target_id or not self.store.is_installed(target_id):
+			self.error = "That app is not installed on this system."
+			self.notice = ""
+			return False
+		name = str(entry.get("name") or target_id)
+		try:
+			removed = bool(self.store.uninstall(target_id))
+		except Exception as error:
+			self.error = f"Could not uninstall the app: {error}"
+			self.notice = ""
+			return False
+		if not removed:
+			self.error = "That app is not installed on this system."
+			self.notice = ""
+			return False
+		self.error = ""
+		self.notice = f'Uninstalled "{name}" from this system. It is still in the App Store.'
+		close_window = getattr(self.desktop, "close_window", None)
+		if callable(close_window):
+			for win in list(getattr(self.desktop, "windows", []) or []):
+				if getattr(getattr(win, "app", None), "app_id", None) == target_id:
+					try:
+						close_window(win, force=True)
+					except TypeError:
+						close_window(win)
+					except Exception:
+						pass
+		self._notify_registry()
+		self._refresh_if_idle()
+		return True
+
 	def _edit_selected(self):
 		entry = self._selected_app()
 		if entry is None:
@@ -346,6 +394,11 @@ class AppStoreApp(AsyncApp):
 			self._edit_selected()
 		elif kind == "rate":
 			self._rate(action[2], action[1])
+		elif kind == "uninstall":
+			index = self._find_index(action[1])
+			if index is not None:
+				self.selected = index
+			self._uninstall(action[1])
 
 	# ----- input -----
 
@@ -595,6 +648,10 @@ class AppStoreApp(AsyncApp):
 				open_bg = PANEL_HI if installed else PANEL
 				open_fg = TEXT if installed else DIM
 				next_x = self._button(canvas, bx, row, "Open", ("open", app_id), open_bg, open_fg, limit_x)
+				if next_x is not None:
+					bx = next_x + 1
+			if installed and bx < limit_x:
+				next_x = self._button(canvas, bx, row, "Uninstall", ("uninstall", app_id), RED, WHITE, limit_x)
 				if next_x is not None:
 					bx = next_x + 1
 			if mine and self.store.has_published and bx < limit_x:
